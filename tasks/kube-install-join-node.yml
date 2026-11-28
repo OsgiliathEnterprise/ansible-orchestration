@@ -261,11 +261,8 @@
       become: true
 
     - name: Kube-install-join | create our own kubelet drop-in
-      ansible.builtin.copy:
-        content: |
-          [Service]
-          ExecStart=
-          ExecStart=/usr/bin/kubelet --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --cgroup-driver=systemd
+      ansible.builtin.template:
+        src: kubelet-dropin-node.j2
         dest: /etc/systemd/system/kubelet.service.d/20-orchestration.conf
         mode: '0644'
       become: true
@@ -339,48 +336,15 @@
 
     # --- Construct per-node kubelet.conf (task 4.1): own cert/key + IPA CA + API URL ---
     - name: Kube-install-join | create per-node kubelet.conf
-      ansible.builtin.copy:
-        content: |
-          apiVersion: v1
-          kind: Config
-          clusters:
-          - cluster:
-              certificate-authority: /etc/kubernetes/pki/ca.crt
-              server: https://{{ orchestration_master_ip }}:{{ orchestration_kube_port }}
-            name: default-cluster
-          contexts:
-          - context:
-              cluster: default-cluster
-              user: default-user
-            name: default-context
-          current-context: default-context
-          users:
-          - name: default-user
-            user:
-              client-certificate: /etc/kubernetes/pki/node-client.crt
-              client-key: /etc/kubernetes/pki/node-client.key
+      ansible.builtin.template:
+        src: node-kubelet.conf.j2
         dest: /etc/kubernetes/kubelet.conf
         mode: '0640'
       become: true
 
     - name: Kube-install-join | create minimal kubelet config
-      ansible.builtin.copy:
-        content: |
-          apiVersion: kubelet.config.k8s.io/v1beta1
-          kind: KubeletConfiguration
-          authentication:
-            anonymous:
-              enabled: false
-            webhook:
-              enabled: true
-            x509:
-              clientCAFile: /etc/kubernetes/pki/ca-bundle.crt
-          authorization:
-            mode: Webhook
-          cgroupDriver: systemd
-          clusterDNS:
-            - {{ orchestration_kube_dns_ip }}
-          clusterDomain: cluster.local
+      ansible.builtin.template:
+        src: kubelet-config.yaml.j2
         dest: /var/lib/kubelet/config.yaml
         mode: '0644'
       become: true

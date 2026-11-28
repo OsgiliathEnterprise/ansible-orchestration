@@ -184,15 +184,15 @@
   become: true
 
 - name: Ipa-cert-renewal | Install systemd service unit
-  ansible.builtin.copy:
-    content: "{{ lookup('template', 'kube-cert-renew.service.j2') }}"
+  ansible.builtin.template:
+    src: kube-cert-renew.service.j2
     dest: /etc/systemd/system/kube-cert-renew.service
     mode: "0644"
   become: true
 
 - name: Ipa-cert-renewal | Install systemd timer unit
-  ansible.builtin.copy:
-    content: "{{ lookup('template', 'kube-cert-renew.timer.j2') }}"
+  ansible.builtin.template:
+    src: kube-cert-renew.timer.j2
     dest: /etc/systemd/system/kube-cert-renew.timer
     mode: "0644"
   become: true

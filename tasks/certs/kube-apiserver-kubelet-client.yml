@@ -139,11 +139,8 @@
   # --node-ip pins the registered node IP so a unit restart cannot re-register the node
   # under a different address (the node drop-in omits it and relies on auto-detection;
   # the master keeps the explicit IP written by `kubeadm init`).
-  ansible.builtin.copy:
-    content: |
-      [Service]
-      ExecStart=
-      ExecStart=/usr/bin/kubelet --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --cgroup-driver=systemd --node-ip={{ orchestration_host_ip | ansible.utils.ipaddr }}
+  ansible.builtin.template:
+    src: kubelet-dropin-master.j2
     dest: /etc/systemd/system/kubelet.service.d/20-orchestration.conf
     mode: '0644'
   become: true
