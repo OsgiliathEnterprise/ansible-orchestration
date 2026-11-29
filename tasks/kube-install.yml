@@ -176,19 +176,18 @@
       cgroupDriver: systemd
       resolvConf: /run/systemd/resolve/resolv.conf
 
-- name: Kube-install | Give secure permissions to kubernetes admin file
-  # First-install only: steady state is owned by ipa-pki-swap.yml, which relaxes
-  # the kubeconfigs to 0644 for the testinfra suite (root:root 0700 on the kubecreds
-  # dir already keeps them private). Re-applying 0600 on every reconverge created
-  # a mode ping-pong (0600 here -> 0644 there = two changes per run).
+- name: Kube-install | Secure control-plane kubeconfigs
   ansible.builtin.file:
-    path: "{{ kube_config_path }}"
+    path: "{{ item }}"
     owner: root
     group: root
     mode: '0600'
+  loop:
+    - "{{ kube_config_path }}"
+    - /etc/kubernetes/controller-manager.conf
+    - /etc/kubernetes/scheduler.conf
   when:
     - kube_masters_group in group_names
-    - not kube_already_initialized.stat.exists
   become: yes
 
 - name: Kube-install | Wait for this node's calico-node pod to be Ready before restarting coredns
@@ -214,6 +213,7 @@
   # plural list params and the namespace tigera-operator always places calico-node
   # in (Calico typha variant; verified on the live cluster), matching the known-good
   # query in tasks/certs/calico-ca-recovery.yml.
+  # Kubernetes uses the host's configured hostname, not necessarily its inventory alias.
   kubernetes.core.k8s_info:
     kubeconfig: "{{ kube_config_path }}"
     api_version: v1
@@ -222,7 +222,7 @@
     label_selectors:
       - "k8s-app=calico-node"
     field_selectors:
-      - "spec.nodeName={{ inventory_hostname }}"
+      - "spec.nodeName={{ orchestration_host_hostname }}"
   register: kube_calico_node_pods_phase_a
   until: >-
     kube_calico_node_pods_phase_a.resources | default([]) | length > 0
@@ -336,7 +336,7 @@
     label_selectors:
       - "k8s-app=calico-node"
     field_selectors:
-      - "spec.nodeName={{ inventory_hostname }}"
+      - "spec.nodeName={{ orchestration_host_hostname }}"
   register: kube_calico_node_pods
   until: >-
     kube_calico_node_pods.resources | default([]) | length > 0

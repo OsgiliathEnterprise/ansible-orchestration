@@ -33,7 +33,7 @@ secure_logs: Yes
 reset_kube: False
 k8s_version: "1.36" # See compatibility matrix with calico
 kubernetes_package_version: "{{ k8s_version }}.2-150500.2.1"
-calico_cni_version: "v3.33.0"
+calico_cni_version: "v3.33.1"
 calico_os: "linux"
 helm_version: "v3.22.0"
 kubernetes_api_ready_retries: 12

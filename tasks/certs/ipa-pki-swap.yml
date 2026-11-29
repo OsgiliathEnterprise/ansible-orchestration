@@ -1,19 +1,9 @@
 ---
 
 # Kubeconfigs were already re-pointed at the IPA CA in ipa-certs.yml (before the static pod
-# restarts); only URL/readability fixes remain here.
+# restarts); only URL fixes remain here.
 
-- name: Ipa-pki-swap | ensure kubeconfig files are readable for testinfra
-  ansible.builtin.file:
-    path: "{{ item }}"
-    mode: '0644'
-  loop:
-    - /etc/kubernetes/admin.conf
-    - /etc/kubernetes/controller-manager.conf
-    - /etc/kubernetes/scheduler.conf
-  become: true
-
-- name: Ipa-pki-swap | symlink root kubeconfig to admin.conf for testinfra
+- name: Ipa-pki-swap | symlink root kubeconfig to admin.conf
   ansible.builtin.file:
     src: /etc/kubernetes/admin.conf
     dest: /root/.kube/config
@@ -35,7 +25,7 @@
     replace: 'server: https://{{ orchestration_host_hostname }}:{{ orchestration_kube_port }}'
   become: true
 
-# pki-swap only patches kubeconfigs, server URLs and file readability — it never touches the
+# pki-swap only patches kubeconfigs and server URLs — it never touches the
 # serving certificate, so no restart is implied here. This single validated gate confirms the API
 # is healthy and presents the IPA-CA-anchored serving cert; stabilization semantics are carried
 # by the functional gates below (KCM lease freshness, scheduler Ready).
