@@ -281,6 +281,30 @@ def test_kubeconfig_client_certificate_is_ipa_signed(host):
     assert int(cmd.stdout) > 0
 
 
+def test_control_plane_kubeconfigs_are_private(host):
+    paths = (
+        "/etc/kubernetes/admin.conf",
+        "/etc/kubernetes/controller-manager.conf",
+        "/etc/kubernetes/scheduler.conf",
+    )
+    with host.sudo():
+        for path in paths:
+            cfg = host.file(path)
+            assert cfg.is_file, f"{path} must exist"
+            assert cfg.user == "root", f"{path} must be owned by root"
+            assert cfg.group == "root", f"{path} must belong to root"
+            assert cfg.mode == 0o600, f"{path} must have mode 0600, got {cfg.mode:o}"
+
+    with host.sudo("nobody"):
+        identity = host.run("id -u")
+        assert identity.rc == 0 and identity.stdout.strip() not in ("", "0"), (
+            f"could not verify unprivileged identity: {identity.stderr}"
+        )
+        for path in paths:
+            readable = host.run("test -r %s", path)
+            assert readable.rc == 1, f"{path} is readable by an unprivileged user"
+
+
 def test_kubectl_get_nodes_with_ipa_credentials(host):
     with host.sudo():
         cmd = host.run("kubectl get nodes --no-headers | wc -l")
@@ -458,21 +482,23 @@ def test_kubernetes_ca_signed_by_ipa_root_ca(host):
 
 
 def test_controller_manager_conf_references_ipa_ca(host):
-    cfg = host.file("/etc/kubernetes/controller-manager.conf")
-    assert cfg.exists
-    assert "certificate-authority: /etc/kubernetes/pki/ca.crt" in cfg.content.decode()
+    with host.sudo():
+        cfg = host.file("/etc/kubernetes/controller-manager.conf")
+        assert cfg.exists
+        assert "certificate-authority: /etc/kubernetes/pki/ca.crt" in cfg.content.decode()
 
 
 def test_scheduler_conf_embeds_ipa_ca(host):
     # The scheduler's static pod does not mount /etc/kubernetes/pki, so a file reference to
     # ca.crt would crash it at boot ("unable to read certificate-authority"); its kubeconfig
     # must carry the IPA CA embedded instead.
-    cfg = host.file("/etc/kubernetes/scheduler.conf")
-    assert cfg.exists
-    match = re.search(r"certificate-authority-data:\s*(\S+)", cfg.content.decode())
-    assert match, "scheduler.conf must embed certificate-authority-data (static pod lacks pki mount)"
-    embedded = base64.b64decode(match.group(1)).decode().strip()
-    ca_crt = host.file("/etc/kubernetes/pki/ca.crt").content.decode().strip()
+    with host.sudo():
+        cfg = host.file("/etc/kubernetes/scheduler.conf")
+        assert cfg.exists
+        match = re.search(r"certificate-authority-data:\s*(\S+)", cfg.content.decode())
+        assert match, "scheduler.conf must embed certificate-authority-data (static pod lacks pki mount)"
+        embedded = base64.b64decode(match.group(1)).decode().strip()
+        ca_crt = host.file("/etc/kubernetes/pki/ca.crt").content.decode().strip()
     assert embedded == ca_crt, "embedded CA must match /etc/kubernetes/pki/ca.crt (IPA CA)"
 
 
@@ -681,7 +707,7 @@ def test_calico_node_gate_precedes_coredns_restart():
         "namespace: calico-system",
         "label_selectors:",
         "field_selectors:",
-        "spec.nodeName={{ inventory_hostname }}",
+        "spec.nodeName={{ orchestration_host_hostname }}",
         "failed_when: false",
         "kube_calico_node_ready_retries",
         "kube_calico_node_ready_delay",
@@ -690,6 +716,10 @@ def test_calico_node_gate_precedes_coredns_restart():
         "query error:",
     ):
         assert needle in block, f"calico-node gate block must reference {needle!r}"
+    assert block.count("spec.nodeName={{ orchestration_host_hostname }}") == 2, (
+        "both polling phases must select the Kubernetes hostname, not the inventory alias")
+    assert "spec.nodeName={{ inventory_hostname }}" not in block, (
+        "the inventory alias can differ from the Kubernetes node name")
     # Regression pins (the #108 bug class): the pinned kubernetes.core module only
     # accepts the plural list params and namespace; the singular forms or
     # all_namespaces raise "Unsupported parameters" and failed_when:false hides it
