@@ -369,7 +369,7 @@
       retries: "{{ orchestration_readiness_retries }}"
       delay: "{{ orchestration_readiness_delay }}"
       register: node_check
-      until: node_check.resources | length > 0
+      until: node_check.resources | default([]) | length > 0
 
   rescue:
     # Phase-aware diagnostics (design D2): every capture below is failed_when: false so the

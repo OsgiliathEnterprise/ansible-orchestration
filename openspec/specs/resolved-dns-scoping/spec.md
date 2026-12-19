@@ -2,43 +2,98 @@
 
 ## Purpose
 
-Defines how systemd-resolved is configured on IPA infrastructure hosts so private DNS resolution prefers the authoritative bind server while public resolution keeps a fallback — a dual-nameserver setup where both nameservers are retained and the private namespaces (company domain + declared reverse zone) carry route-only entries. `resolved.conf.d` drop-ins cannot express per-server domain scoping, so routing is achieved through global server ordering preference plus route-only domains.
+Defines how systemd-resolved is configured on IPA infrastructure hosts under the single-responder
+model: the IPA DNS (bind) server is the only responder for the private namespaces, reached through
+per-link NetworkManager bindings, while a public fallback resolver answers everything else. Since
+`resolved.conf.d` drop-ins assign routing domains to every global server, drop-ins carry no
+`Domains=` and the private namespaces are never routed to the public resolver.
 
 ## Requirements
 
-### Requirement: Dual-nameserver configuration with route-only private domains
-The system SHALL configure systemd-resolved on the IPA server host and every IPA client host with exactly two nameservers — the local bind (IPA-DNS) server listed first as the preferred global server, and a public resolver as fallback — plus route-only (`~`) domain entries for the company domain and its reverse zone. Both nameservers SHALL be present — neither is evicted in favor of the other.
 
-#### Scenario: Server host resolved state after prepare
+### Requirement: Single responder per namespace on every orchestrated host
+
+Every host in an orchestrated deployment SHALL present a disjoint DNS authority split:
+the IPA DNS (bind) server is the **only** responder for the private namespaces (company domain +
+declared private reverse zone), and the public fallback resolver (default `8.8.8.8`,
+overridable per role via `freeipa_server_dns_fallback` / `securehost_dns_fallback`) is the
+responder for everything else. Both SHALL always be configured — neither evicted in favor of the
+other.
+
+Because `resolved.conf.d` drop-ins assign routing domains to **every** global server and resolved
+treats a public resolver's NXDOMAIN as a valid winning answer (parallel query, no failover,
+negative-cached), a drop-in `Domains=` line naming the private namespaces is **forbidden**, and so
+is listing the IPA server in the global `DNS=` set. Scoping is therefore achieved exclusively
+through **per-link** configuration: the managed NetworkManager connection carries the IPA server
+IP in `ipv4.dns` and the `~`-scoped private zones in `ipv4.dns-search` (with
+`ipv4.ignore-auto-dns` enabled), persisted in the connection profile.
+
+#### Scenario: Server host resolved state after converge
+
 - **WHEN** the IPA server role has converged on the idm host
-- **THEN** `resolvectl status` lists both the local bind IP and the public resolver as global servers, with the bind listed first
-- **AND** the global DNS Domain list carries route-only entries for the company domain (`~<company_domain>`) and the reverse zone of the declared private network (`~<reversed-zone>.in-addr.arpa`)
+- **THEN** `resolvectl status` shows the bind IP on the link whose domain list carries the
+  route-only entries `~<company_domain>` and `~<reversed-zone>.in-addr.arpa`
+- **AND** the public fallback appears as a global server with **no** routing domain for the
+  private namespaces
 
-#### Scenario: Client host resolved state after prepare
+#### Scenario: Client host resolved state after converge
+
 - **WHEN** the securehost role has converged on an IPA client host
-- **THEN** `resolvectl status` lists both the idm bind IP and the public resolver with the same pattern as the server host, using the declared private network for the reverse zone
+- **THEN** the client shows the same binding pattern as the server host, with the IPA server IP
+  bound on the link to the private zones
 
-### Requirement: Private-domain queries prefer local bind
-Queries for the company domain and its subdomains SHALL be routed to the preferred (local bind) server; lookups in the declared private reverse zone SHALL likewise prefer the local bind server. Routing is best-effort by server ordering plus route-only domains — strict per-server isolation is not expressible in `resolved.conf.d` drop-ins (would require networkd `.network` files or D-Bus). The company domain's route-only entry SHALL preserve unqualified-name resolution behavior against it, matching the previously working configuration.
+#### Scenario: Publicly registered company domain does not shadow internals
 
-#### Scenario: FQDN lookup stays local
-- **WHEN** any configured host resolves `<name>.<company_domain>`
-- **THEN** the query is answered by the preferred (local bind) server rather than failing over to the public resolver
+- **WHEN** the company domain is a real publicly registered domain and a configured host resolves
+  an internal-only name under it
+- **THEN** resolution returns the IPA server's answer, never the public resolver's NXDOMAIN
 
-#### Scenario: Unqualified name resolution preserved
-- **WHEN** a process on a configured host resolves an unqualified hostname
-- **THEN** resolution against the company domain succeeds through the local bind server, matching the previously working configuration's behavior
+#### Scenario: Public resolution keeps working
 
-### Requirement: Private reverse-zone queries prefer local bind
-Reverse lookups for the private network declared per host SHALL be routed to the preferred (local bind) server, which serves the /24 reverse zones. The declared network SHALL default to a /24 derived from the role's IP fact and SHALL be overridable per scenario via `freeipa_server_idm_dns_cidr` (server role) or `securehost_idm_dns_cidr` (client role).
+- **WHEN** any configured host resolves a name outside the private namespaces
+- **THEN** the query is answered through the public fallback resolver
 
-#### Scenario: Private IP reverse lookup stays local
-- **WHEN** a configured host performs a reverse lookup for an IP within its declared private network
-- **THEN** the query is answered by the preferred (local bind) server rather than failing over to the public resolver
+### Requirement: Certificate IP-SAN validation depends only on the scoped private path
 
-#### Scenario: Override changes the scoped zone
-- **WHEN** a scenario overrides the CIDR variable with a different octet-aligned network
-- **THEN** the route-only reverse zone matches that network's reversed prefix and resolution of its IPs still prefers bind
+Issuance of IPA-signed certificates carrying IP SANs (API server, kubelet, front-proxy) SHALL
+succeed with only the contract above configured: IPA's `_validate_san_ips` zone discovery for each
+IP SAN SHALL be answered by the IPA server (forward and reverse zones of the private namespace
+bound to it on the link), never shadowed by the public resolver. No task may paper over
+resolution failures by widening SAN lists or relaxing `verify_host_resolvable`.
+
+#### Scenario: API server cert issues on a clean host
+
+- **WHEN** a freshly converged host (drop-in fallback-only, link bound per contract) requests the
+  API server certificate
+- **THEN** `_validate_san_ips` resolves the zone SOA and the reverse zone via the IPA server and
+  enrollment succeeds
+
+### Requirement: DNS scoping is topology-portable across the stack
+
+No NIC name, connection profile name, or private-network literal SHALL be hard-coded in any
+orchestration-path role. The binding SHALL be derived from inventory-level facts —
+`preferred_nic` (falling back to the default-route interface), the exposed-IP facts, and the
+per-role reverse-network variables defaulting to the /24 of the actual address
+(`freeipa_server_idm_dns_cidr`, `securehost_idm_dns_cidr`) — so any topology (different hardware,
+NIC naming such as `ens3`/`bridge_enp5s0`, non-`10/8` subnets) converges **without
+DNS-specific configuration**. Where a default cannot serve, each derivation SHALL be explicitly
+specifiable per inventory/host_vars: `freeipa_server_dns_connection` /
+`securehost_dns_connection`, `*_dns_fallback`, `*_dns_per_link`.
+
+#### Scenario: Heterogeneous fleet converges transparently
+
+- **WHEN** the orchestration playbook converges a fleet whose hosts use different NIC names and
+  sit on different /24s, with only `company_domain`, `preferred_nic` where non-default, and the
+  inventory topology declared
+- **THEN** every host ends with its own bind/IPA server bound on its own connection with its own
+  reverse zone, with no host-specific DNS variables beyond the topology itself
+
+#### Scenario: Escape hatches honored
+
+- **WHEN** an inventory overrides `securehost_dns_connection` (or the server-side twin) and
+  `*_dns_fallback`
+- **THEN** the binding lands on the named profile and the drop-in carries the named fallback(s),
+  with the no-`Domains=` invariant preserved
 
 ### Requirement: Public resolution keeps its fallback
 Queries outside the private namespaces SHALL fall through to the public resolver as the second-listed global server. Internet name resolution and public IP reverse lookups MUST NOT be affected by the route-only domain entries.

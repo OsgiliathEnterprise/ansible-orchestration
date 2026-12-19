@@ -25,7 +25,31 @@ ipa_kubeclusteradm_ca_name: "kubeclusteradm"
 ipa_kubernetes_ca_name: "kubernetes-ca"
 kube_cidr: "192.168.0.0/16" # Matches with coredns spec.clusterIPs
 kube_service_cidr: "10.96.0.0/12"
-orchestration_kube_dns_ip: "10.96.0.10"
+# Bind the Kubernetes service-CIDR reverse zone to the IDM DNS server on every host's
+# NetworkManager link, alongside the private zones the DNS roles already bind. FreeIPA's
+# ipacert flow (_validate_san_ips) walks the SOA/PTR of this reverse zone through idm's
+# SYSTEM resolver; unrouted, the fallback resolver answers and the request dies with
+# "IP address in subjectAltName ... does not have PTR record". Host-scoped: role defaults are
+# play-wide, and idm is only ever a delegate target of this role, so tasks/facts.yml cannot
+# provide this to idm. Covers the /24 hosting the service IPs (kubernetes-svc .1, CoreDNS .10),
+# mirroring the zone ipa-kubernetes-ca.yml creates; other service subnets belong in the
+# inventory override of the *_dns_extra_domains handoff (production group_vars or,
+# in molecule, the linked molecule/_shared/group_vars).
+kube_dns_service_reverse_zone: >-
+  {{ (((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1))
+      .split('.')[:3] | reverse | join('.')) ~ '.in-addr.arpa' }}
+# Canonical derivation is kube_dns_service_reverse_zone above; the *_dns_extra_domains
+# handoffs to tcharl.freeipa_server / tcharl.ansible_securehost are delivered by the planes
+# that actually run those roles: inventory group_vars in production
+# (inventories/configure-vms/group_vars/all/vars.yml) and molecule/_shared/group_vars linked
+# by every scenario's molecule.yml. This role never includes those two roles, so the handoffs
+# were dead here and have been removed.
+#
+# CoreDNS ClusterIP convention (kubeadm): the 10th usable address of the service CIDR.
+# Evaluates to 10.96.0.10 for the default /12 and follows kube_service_cidr overrides instead
+# of silently drifting from them (sole consumer: clusterDNS in templates/kubelet-config.yaml.j2).
+orchestration_kube_dns_ip: >-
+  {{ (kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(10) }}
 # Calico IP pool must match kube_cidr above. Source of truth for the Calico custom resource is templates/calico_configuration.yml.j2 (pinned by calico_cni_version), not the upstream custom-resources.yaml.
 docker_gpg_key: https://download.docker.com/linux/fedora/gpg
 standalone_role: Yes
