@@ -77,12 +77,12 @@
     verbosity: 2
 
 - name: Kubernetes | Determine expected IPA DNS server
+  # Canonical derivation is tasks/facts.yml (idm NIC facts gathered by delegation — idm is
+  # never a play target, so hostvars[] there only ever holds inventory data: with port-forwarded
+  # molecule inventories ansible_host is 127.0.0.1, the gate could never match and resolved was
+  # restarted on every converge).
   ansible.builtin.set_fact:
-    kube_expected_dns_ip: >-
-      {{ hostvars[groups[idm_group][0]].ansible_default_ipv4.address
-         | default(hostvars[groups[idm_group][0]].ansible_host | default(''))
-         if idm_group in groups and groups[idm_group] | length > 0
-         else '' }}
+    kube_expected_dns_ip: "{{ orchestration_idm_ip | default('') | trim }}"
 
 - name: Kubernetes | Check systemd-resolved DNS servers
   ansible.builtin.command: resolvectl status
@@ -104,7 +104,7 @@
       kube_expected_dns_ip | default('') | length == 0
       or not (kube_resolved_status.stdout_lines
               | select('search', 'DNS Server')
-              | select('search', kube_expected_dns_ip)
+              | select('search', kube_expected_dns_ip | regex_escape)
               | list | length > 0)
 
 - name: Kube-install | debug kubernetes package version

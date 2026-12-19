@@ -33,6 +33,14 @@ platforms:
         network_name: private_network
     provider_raw_config_args:
       - "customize ['set', :id, '--device-add', 'hdd', '--size', '7840']"
+    # macOS Bitdefender network extension breaks Vagrant's guest-IP probe and direct SSH to the
+    # VM subnet: forward SSH to a loopback port (host_ip binds the listener) and pin Vagrant's
+    # communicator to it. Entries are rendered as `c.<entry>` in the generated Vagrantfile.
+    instance_raw_config_args:
+      - 'vm.network "forwarded_port", guest: 22, host: 12260, host_ip: "240.0.0.1"'
+      - "vm.boot_timeout = 900"
+      - "ssh.host = '127.0.0.1'"
+      - "ssh.port = 12260"
     groups:
       - ipaservers
   - name: master.osgiliath.test
@@ -44,6 +52,12 @@ platforms:
       - type: dhcp
         auto_config: true
         network_name: private_network
+    # Loopback-forwarded SSH (Bitdefender breaks guest-IP probing); see idm's block above.
+    instance_raw_config_args:
+      - 'vm.network "forwarded_port", guest: 22, host: 12261, host_ip: "240.0.0.1"'
+      - "vm.boot_timeout = 900"
+      - "ssh.host = '127.0.0.1'"
+      - "ssh.port = 12261"
     groups:
       - ipaclients
       - kube_master
@@ -56,6 +70,12 @@ platforms:
       - type: dhcp
         auto_config: true
         network_name: private_network
+    # Loopback-forwarded SSH (Bitdefender breaks guest-IP probing); see idm's block above.
+    instance_raw_config_args:
+      - 'vm.network "forwarded_port", guest: 22, host: 12262, host_ip: "240.0.0.1"'
+      - "vm.boot_timeout = 900"
+      - "ssh.host = '127.0.0.1'"
+      - "ssh.port = 12262"
     groups:
       - ipaclients
       - kube_node
@@ -68,11 +88,22 @@ platforms:
       - type: dhcp
         auto_config: true
         network_name: private_network
+    # Loopback-forwarded SSH (Bitdefender breaks guest-IP probing); see idm's block above.
+    instance_raw_config_args:
+      - 'vm.network "forwarded_port", guest: 22, host: 12263, host_ip: "240.0.0.1"'
+      - "vm.boot_timeout = 900"
+      - "ssh.host = '127.0.0.1'"
+      - "ssh.port = 12263"
     groups:
       - ipaclients
       - kube_node
 provisioner:
   name: ansible
+  inventory:
+    # Scenario-scoped DNS wiring, linked into the ephemeral inventory for prepare + converge.
+    # Never link defaults/main.yml here: group_vars outrank role defaults (precedence inversion).
+    links:
+      group_vars: ../_shared/group_vars
   env:
     ANSIBLE_COLLECTIONS_PATH: "${MOLECULE_PROJECT_DIRECTORY}/../community-collections:${HOME}/.ansible/collections:/usr/share/ansible/collections"
     ANSIBLE_VERBOSITY: 1

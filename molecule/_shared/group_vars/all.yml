@@ -1,0 +1,18 @@
+---
+# Scenario-scoped DNS wiring, linked into every scenario's ephemeral inventory via
+# provisioner.inventory.links in molecule/*/molecule.yml (replaces the five byte-identical
+# scenario copies). This file carries ONLY these two keys — never point links.group_vars at
+# defaults/main.yml: group_vars outrank role defaults, which would silently promote every role
+# default above include_role/scenario values.
+#
+# Kubernetes service-CIDR reverse zone, bound to the IDM DNS server on every host's
+# NetworkManager link. The canonical derivation is kube_dns_service_reverse_zone in
+# tcharl.ansible_orchestration defaults/main.yml, but role defaults cannot reach the
+# prepare-play runs of tcharl.freeipa_server / tcharl.ansible_securehost (that role is not
+# included there), so the same expression is delivered as group_vars. The ipacert flow
+# (_validate_san_ips) walks this zone's SOA/PTR through idm's SYSTEM resolver: unrouted, the
+# public fallback answers and the API-server certificate request dies with
+# "IP address in subjectAltName ... does not have PTR record".
+freeipa_server_dns_extra_domains:
+  - "{{ (((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)).split('.')[:3] | reverse | join('.')) ~ '.in-addr.arpa' }}"
+securehost_dns_extra_domains: "{{ freeipa_server_dns_extra_domains }}"

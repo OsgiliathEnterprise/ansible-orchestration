@@ -79,6 +79,11 @@ platforms:
         virtualbox__intnet: true
 provisioner:
   name: ansible
+  inventory:
+    # Scenario-scoped DNS wiring, linked into the ephemeral inventory for prepare + converge.
+    # Never link defaults/main.yml here: group_vars outrank role defaults (precedence inversion).
+    links:
+      group_vars: ../_shared/group_vars
   env:
     ANSIBLE_COLLECTIONS_PATH: "${MOLECULE_PROJECT_DIRECTORY}/../community-collections:${HOME}/.ansible/collections:/usr/share/ansible/collections"
   options:

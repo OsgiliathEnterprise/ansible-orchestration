@@ -58,7 +58,7 @@
   freeipa.ansible_freeipa.ipadnszone:
     ipaadmin_password: "{{ company_realm_password }}"
     name:
-      - "{{ ((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)).split('.')[:3] | reverse | join('.') ~ '.in-addr.arpa' }}"
+      - "{{ kube_dns_service_reverse_zone }}"
     state: present
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
@@ -107,17 +107,20 @@
 # back-filled short name must be removed. The removal targets only the
 # short-name value (no-op when absent, hence idempotent); the create is
 # additive and never replaces. Non-host IPs (service cluster IP) are never
-# back-filled, so no removal is needed there.
+# back-filled, so no removal is needed there. PTR values carry a trailing
+# dot: without it named renders them relative to the reverse zone
+# ("kubernetes-svc.osgiliath.test.0.96.10.in-addr.arpa."), which breaks the
+# dig-PTR round-trip the system resolver performs for the validation.
 
 - name: Ipa-kubernetes-ca | create PTR record for service cluster IP alias
   freeipa.ansible_freeipa.ipadnsrecord:
     ipaadmin_password: "{{ company_realm_password }}"
     name:
       - "{{ ((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)).split('.')[-1] }}"
-    zone_name: "{{ ((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)).split('.')[:3] | reverse | join('.') ~ '.in-addr.arpa' }}"
+    zone_name: "{{ kube_dns_service_reverse_zone }}"
     record_type: PTR
     record_value:
-      - "kubernetes-svc.{{ company_domain }}"
+      - "kubernetes-svc.{{ company_domain }}."
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
   no_log: "{{ secure_logs }}"
@@ -144,7 +147,7 @@
     zone_name: "{{ orchestration_master_ip.split('.')[:3] | reverse | join('.') ~ '.in-addr.arpa' }}"
     record_type: PTR
     record_value:
-      - "kubernetes-master.{{ company_domain }}"
+      - "kubernetes-master.{{ company_domain }}."
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
   no_log: "{{ secure_logs }}"
