@@ -164,6 +164,74 @@ def test_cluster_dns_resolves_via_coredns(host):
     )
 
 
+def test_coredns_uses_idm_upstream(host):
+    """The post-PKI-swap Corefile must forward to IDM, never to a node resolver stub."""
+    with host.sudo():
+        config = host.run("kubectl get configmap coredns -n kube-system -o json")
+        idm = host.run("getent ahostsv4 idm.osgiliath.test | awk 'NR==1 {print $1}'")
+    assert config.rc == 0, f"cannot read CoreDNS ConfigMap: {config.stderr}"
+    assert idm.rc == 0 and idm.stdout.strip(), f"cannot resolve IDM address: {idm.stderr}"
+    corefile = json.loads(config.stdout)["data"]["Corefile"]
+    assert f"forward . {idm.stdout.strip()}" in corefile
+    assert "\\g<1>" not in corefile, "Corefile contains an unexpanded regex backreference"
+    assert "forward . /etc/resolv.conf" not in corefile
+    assert "forward . 127.0.0.53" not in corefile
+
+
+def test_coredns_public_dns_resolves_via_coredns(host):
+    """A public lookup through the service proves that IDM forwarding works end to end."""
+    import time
+    command = (
+        'dig @$(kubectl get svc -n kube-system kube-dns -o jsonpath="{.spec.clusterIP}") '
+        "example.com A +short"
+    )
+    with host.sudo():
+        cmd = None
+        for _ in range(12):
+            cmd = host.run(command)
+            if cmd.rc == 0 and any(
+                re.match(r"\d+\.\d+\.\d+\.\d+", line) for line in cmd.stdout.splitlines()
+            ):
+                break
+            time.sleep(15)
+    assert cmd is not None and cmd.rc == 0, f"dig failed: {cmd.stderr if cmd else 'no output'}"
+    assert any(
+        re.match(r"\d+\.\d+\.\d+\.\d+", line) for line in cmd.stdout.splitlines()
+    ), f"example.com did not resolve through CoreDNS: {cmd.stdout!r}"
+
+
+def test_coredns_recovery_is_fingerprint_gated():
+    """Static contract for CA/Corefile-triggered recovery and steady-state no-op."""
+    role_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    task_file = os.path.join(role_root, "tasks", "certs", "coredns-ca-recovery.yml")
+    with open(task_file, encoding="utf-8") as fh:
+        body = fh.read()
+    for needle in (
+        "coredns_recovery_ca.content | b64decode",
+        "coredns_recovery_corefile",
+        "coredns_recovery_fingerprint",
+        "coredns_recovery_restart_needed",
+        "corednsRecovery",
+        "when: coredns_recovery_config_changed | bool",
+        "when: coredns_recovery_restart_needed | bool",
+        "observedGeneration",
+        "updatedReplicas",
+        "availableReplicas",
+        "unavailableReplicas",
+        "combine({'Corefile': coredns_recovery_corefile})",
+    ):
+        assert needle in body, f"CoreDNS recovery must reference {needle!r}"
+    assert "hostNetwork:" not in body, "CoreDNS recovery must not enable host networking"
+    assert "coredns_recovery_config.resources | default([]) | length > 0" in body
+    assert "coredns_recovery_deployment.resources | default([]) | length > 0" in body
+    swap_file = os.path.join(role_root, "tasks", "certs", "ipa-pki-swap.yml")
+    with open(swap_file, encoding="utf-8") as fh:
+        swap = fh.read()
+    assert swap.index("calico-ca-recovery.yml") < swap.index("coredns-ca-recovery.yml"), (
+        "CoreDNS recovery must run after Calico CA recovery"
+    )
+
+
 def test_calico_pods_ready(host):
     """Core calico workloads (node/typha/kube-controllers) have every container Ready, and the
     calico-node DaemonSet has exactly one Ready pod per inventory node — 3/3 in the parallels

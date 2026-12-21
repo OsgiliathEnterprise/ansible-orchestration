@@ -161,6 +161,9 @@
 - name: Ipa-pki-swap | recover Calico/Tigera data-plane workloads after CA swap
   ansible.builtin.include_tasks: calico-ca-recovery.yml
 
+- name: Ipa-pki-swap | recover CoreDNS upstream and rollout after CA swap
+  ansible.builtin.include_tasks: coredns-ca-recovery.yml
+
 # Kubeadm self-signed CA retirement (design D5): once every post-swap verification
 # gate above passed, nothing on the master may trust or hold the kubeadm CA any
 # more. Its private key and certificate are deleted, and the transient gate anchor

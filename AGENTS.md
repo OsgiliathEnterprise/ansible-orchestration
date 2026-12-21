@@ -80,6 +80,7 @@ main.yml
 |   |-- _krb_ticket.yml           (keytab-first block + admin-password rescue pinned to the shared cert_enroll cache)
 |-- certs/ipa-pki-swap.yml        [kube_masters_group]
 |   |-- certs/calico-ca-recovery.yml  (no-op when Calico is not installed)
+|   |-- certs/coredns-ca-recovery.yml  (no-op when CoreDNS is not installed)
 |-- kube-firewall.yml             [kube_masters_group or kube_nodes_group]
 |-- certs/ipa-cert-renewal.yml    [kube_masters_group or kube_nodes_group]
 |   |-- certs/_ipa-ca-acl-grants.yml  (steady-state CA ACL re-assert; -> ../_krb_ticket.yml + ipa-ca-acl-host.yml)
