@@ -180,6 +180,7 @@
       become: true
       environment:
         KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_download.ccache"
+      changed_when: false
 
     - name: "Ipa-certs | download kubeclusteradm CA (CA #2) from IPA to the run fetch directory"
       ansible.builtin.shell: |
