@@ -38,7 +38,7 @@
   loop: "{{ ipa_ca_acl_grant_hosts_kubernetes_ca }}"
   vars:
     ipa_ca_acl_name: "kubernetes-ca-acl"
-    ipa_ca_acl_host: "{{ item }}"
+    ipa_ca_acl_host: "{{ hostvars[item].orchestration_host_hostname | default(hostvars[item].hostname | default(item)) }}"
     ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_acl.ccache"
   when: ipa_ca_acl_grant_when | default(true) | bool
 
@@ -47,6 +47,6 @@
   loop: "{{ ipa_ca_acl_grant_hosts_kubeclusteradm }}"
   vars:
     ipa_ca_acl_name: "{{ ipa_kubeclusteradm_ca_name }}-acl"
-    ipa_ca_acl_host: "{{ item }}"
+    ipa_ca_acl_host: "{{ hostvars[item].orchestration_host_hostname | default(hostvars[item].hostname | default(item)) }}"
     ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_acl.ccache"
   when: ipa_ca_acl_grant_when | default(true) | bool

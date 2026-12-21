@@ -1,0 +1,213 @@
+---
+
+# Restore the kubeadm CoreDNS upstream after the IPA PKI swap. The recovery is
+# deliberately gated on objects that already exist: a non-Kubernetes installation
+# must not acquire a bare ConfigMap or Deployment as a side effect.
+
+- name: CoreDNS-ca-recovery | read CoreDNS ConfigMap
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: ConfigMap
+    namespace: kube-system
+    name: coredns
+    kubeconfig: "{{ kube_config_path }}"
+    context: kubernetes-admin@kubernetes
+  become: true
+  register: coredns_recovery_config
+
+- name: CoreDNS-ca-recovery | read CoreDNS Deployment
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: kube-system
+    name: coredns
+    kubeconfig: "{{ kube_config_path }}"
+    context: kubernetes-admin@kubernetes
+  become: true
+  register: coredns_recovery_deployment
+
+- name: CoreDNS-ca-recovery | reconcile upstream and rollout
+  when:
+    - coredns_recovery_config.resources | default([]) | length > 0
+    - coredns_recovery_deployment.resources | default([]) | length > 0
+  block:
+    - name: CoreDNS-ca-recovery | read current post-swap CA bundle
+      ansible.builtin.slurp:
+        src: "{{ kubernetes_certificates_path }}ca-bundle.crt"
+      become: true
+      register: coredns_recovery_ca
+
+    - name: CoreDNS-ca-recovery | derive desired Corefile with IDM upstream
+      # kubeadm uses /etc/resolv.conf, which is the 127.0.0.53 stub inside
+      # pods. Replace the upstream on the existing forward directive, preserving
+      # indentation, block options, and every unrelated Corefile directive.
+      ansible.builtin.set_fact:
+        coredns_recovery_corefile: >-
+          {{ coredns_recovery_config.resources[0].data.Corefile | default('')
+             | regex_replace('(?m)^([ ]*)forward [.] [^ ]+', '\g<1>forward . ' ~ orchestration_idm_ip) }}
+
+    - name: CoreDNS-ca-recovery | detect ConfigMap drift
+      ansible.builtin.set_fact:
+        coredns_recovery_config_changed: >-
+          {{ coredns_recovery_corefile != (coredns_recovery_config.resources[0].data.Corefile | default('')) }}
+
+    - name: CoreDNS-ca-recovery | fingerprint CA and desired Corefile
+      ansible.builtin.set_fact:
+        coredns_recovery_fingerprint: >-
+          {{ ((coredns_recovery_ca.content | b64decode) ~ '\n--coredns-corefile--\n'
+              ~ coredns_recovery_corefile) | hash('sha256') }}
+
+    - name: CoreDNS-ca-recovery | detect required rollout
+      ansible.builtin.set_fact:
+        coredns_recovery_restart_needed: >-
+          {{ ((coredns_recovery_deployment.resources[0].spec.template.metadata.annotations
+               | default({})).corednsRecovery | default(''))
+             != coredns_recovery_fingerprint }}
+
+    - name: CoreDNS-ca-recovery | persist IDM upstream
+      kubernetes.core.k8s:
+        api_version: v1
+        kind: ConfigMap
+        namespace: kube-system
+        name: coredns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+        state: present
+        wait: false
+        resource_definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: coredns
+            namespace: kube-system
+          data: >-
+            {{ (coredns_recovery_config.resources[0].data | default({}))
+               | combine({'Corefile': coredns_recovery_corefile}) }}
+      become: true
+      when: coredns_recovery_config_changed | bool
+
+    - name: CoreDNS-ca-recovery | apply CA and Corefile rollout fingerprint
+      # Use a dedicated annotation so the existing Calico/CNI restartedAt marker
+      # is preserved. The patch is skipped when the fingerprint is already current.
+      kubernetes.core.k8s:
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+        state: present
+        wait: false
+        resource_definition:
+          spec:
+            template:
+              metadata:
+                annotations:
+                  corednsRecovery: "{{ coredns_recovery_fingerprint }}"
+      become: true
+      when: coredns_recovery_restart_needed | bool
+
+    - name: CoreDNS-ca-recovery | wait for fingerprinted rollout
+      kubernetes.core.k8s_info:
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+      become: true
+      register: coredns_recovery_rollout
+      # Use the role's configured rollout budget; each poll waits 20 seconds.
+      retries: "{{ (kubernetes_rollout_wait_timeout | int / 20) | round(0, 'ceil') | int }}"
+      delay: 20
+      until: >-
+        (coredns_recovery_rollout.resources | default([]) | length > 0) and
+        ((coredns_recovery_rollout.resources[0].status | default({})).observedGeneration | default(0) >=
+         (coredns_recovery_rollout.resources[0].metadata | default({})).generation | default(0)) and
+        ((coredns_recovery_rollout.resources[0].status | default({})).updatedReplicas | default(0) ==
+         (coredns_recovery_rollout.resources[0].spec | default({})).replicas | default(1)) and
+        ((coredns_recovery_rollout.resources[0].status | default({})).availableReplicas | default(0) ==
+         (coredns_recovery_rollout.resources[0].spec | default({})).replicas | default(1)) and
+        ((coredns_recovery_rollout.resources[0].status | default({})).unavailableReplicas | default(0) == 0)
+      failed_when: false
+      when: coredns_recovery_restart_needed | bool
+
+    - name: CoreDNS-ca-recovery | assess rollout completion
+      ansible.builtin.set_fact:
+        coredns_recovery_rollout_complete: >-
+          {{ (coredns_recovery_rollout.resources | default([]) | length > 0) and
+             ((coredns_recovery_rollout.resources[0].status | default({})).observedGeneration | default(0) >=
+              (coredns_recovery_rollout.resources[0].metadata | default({})).generation | default(0)) and
+             ((coredns_recovery_rollout.resources[0].status | default({})).updatedReplicas | default(0) ==
+              (coredns_recovery_rollout.resources[0].spec | default({})).replicas | default(1)) and
+             ((coredns_recovery_rollout.resources[0].status | default({})).availableReplicas | default(0) ==
+              (coredns_recovery_rollout.resources[0].spec | default({})).replicas | default(1)) and
+             ((coredns_recovery_rollout.resources[0].status | default({})).unavailableReplicas | default(0) == 0) }}
+      when: coredns_recovery_restart_needed | bool
+
+    - name: CoreDNS-ca-recovery | collect pod evidence after incomplete rollout
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: kube-system
+        label_selectors:
+          - k8s-app=kube-dns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+      become: true
+      register: coredns_recovery_pods
+      when:
+        - coredns_recovery_restart_needed | bool
+        - not (coredns_recovery_rollout_complete | default(false) | bool)
+  rescue:
+    # Patch/apply failures use fresh evidence; the explicit rollout failure below
+    # is outside this block so its more specific message is not replaced.
+    - name: CoreDNS-ca-recovery | collect deployment after recovery failure
+      kubernetes.core.k8s_info:
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+      become: true
+      register: coredns_recovery_failure_deployment
+      failed_when: false
+
+    - name: CoreDNS-ca-recovery | collect pods after recovery failure
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Pod
+        namespace: kube-system
+        label_selectors:
+          - k8s-app=kube-dns
+        kubeconfig: "{{ kube_config_path }}"
+        context: kubernetes-admin@kubernetes
+      become: true
+      register: coredns_recovery_failure_pods
+      failed_when: false
+
+    - name: CoreDNS-ca-recovery | fail with recovery evidence
+      ansible.builtin.fail:
+        msg: >-
+          CoreDNS CA/Corefile recovery failed:
+          {{ ansible_failed_result.msg | default('unknown error') }};
+          deployment={{ coredns_recovery_failure_deployment.resources | default('API unreachable') }};
+          pods={{ coredns_recovery_failure_pods.resources | default([]) | map(attribute='metadata.name') | list }}
+
+- name: CoreDNS-ca-recovery | fail if fingerprinted rollout did not complete
+  ansible.builtin.fail:
+    msg: >-
+      CoreDNS CA/Corefile recovery rollout did not complete;
+      deployment={{ coredns_recovery_rollout.resources | default('API unreachable') }};
+      pods={{ coredns_recovery_pods.resources | default([]) | map(attribute='metadata.name') | list }};
+      phases={{ coredns_recovery_pods.resources | default([])
+        | map(attribute='status.phase', default='<unknown>') | list }};
+      waiting={{ coredns_recovery_pods.resources | default([])
+        | map(attribute='status.containerStatuses', default=[]) | flatten | default([], true)
+        | map(attribute='state.waiting.reason', default='<none>') | list }}
+  when:
+    - coredns_recovery_config.resources | default([]) | length > 0
+    - coredns_recovery_deployment.resources | default([]) | length > 0
+    - coredns_recovery_restart_needed | default(false) | bool
+    - not (coredns_recovery_rollout_complete | default(false) | bool)

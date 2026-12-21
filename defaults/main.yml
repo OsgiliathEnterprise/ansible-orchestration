@@ -23,7 +23,9 @@ ipa_kubeclusteradm_ca_name: "kubeclusteradm"
 # used by tasks/certs/ipa-kubernetes-ca.yml; used as the expected issuer by the
 # apiserver serving-cert idempotence gate in tasks/certs/ipa-certs.yml.
 ipa_kubernetes_ca_name: "kubernetes-ca"
-kube_cidr: "192.168.0.0/16" # Matches with coredns spec.clusterIPs
+# Pod network/Calico IP pool CIDR. Keep it disjoint from kube_service_cidr and host networks;
+# CoreDNS's ClusterIP is derived from kube_service_cidr (orchestration_kube_dns_ip below).
+kube_cidr: "192.168.0.0/16"
 kube_service_cidr: "10.96.0.0/12"
 # Bind the Kubernetes service-CIDR reverse zone to the IDM DNS server on every host's
 # NetworkManager link, alongside the private zones the DNS roles already bind. FreeIPA's

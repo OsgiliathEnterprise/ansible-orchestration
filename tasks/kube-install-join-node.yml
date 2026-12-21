@@ -360,16 +360,24 @@
     - name: Kube-install-join | wait for node to appear in cluster
       # Per-node identity via kubelet.conf (no admin.conf dependency); the python client is already
       # installed on nodes by prereq.yml. k8s_info is read-only, so no changed_when needed.
+      # Kubernetes registers the Node object under the host's configured hostname (matching the
+      # node client cert CN=system:node:<orchestration_host_hostname>), not the inventory alias:
+      # under Node,RBAC authorization, querying any other name returns a permanent 403 Forbidden.
+      # Break out of the retry loop immediately on 403/Forbidden so a CN/hostname mismatch fails
+      # fast instead of burning the entire retry budget.
       kubernetes.core.k8s_info:
         api_version: v1
         kind: Node
-        name: "{{ inventory_hostname }}"
+        name: "{{ orchestration_host_hostname }}"
         kubeconfig: /etc/kubernetes/kubelet.conf
       become: true
       retries: "{{ orchestration_readiness_retries }}"
       delay: "{{ orchestration_readiness_delay }}"
       register: node_check
-      until: node_check.resources | default([]) | length > 0
+      failed_when: node_check.resources | default([]) | length == 0
+      until: >-
+        (node_check.resources | default([]) | length > 0)
+        or ('Forbidden' in (node_check.msg | default('')))
 
   rescue:
     # Phase-aware diagnostics (design D2): every capture below is failed_when: false so the
