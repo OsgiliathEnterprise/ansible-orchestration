@@ -6,7 +6,8 @@
   when:
    - kube_masters_group in group_names
 
-- name: Delete | Revoke IPA certificates and cleanup IPA resources
+# Reset rebuilds Kubernetes state only; containerd and IPA PKI anchors survive.
+- name: Delete | Revoke discarded IPA certificates
   ansible.builtin.include_tasks: delete-ipa-cleanup.yml
   run_once: True
   when:

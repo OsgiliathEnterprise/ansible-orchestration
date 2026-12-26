@@ -19,7 +19,7 @@ argument_specs:
       reset_kube:
         type: bool
         default: false
-        description: Drain and reset the cluster before converging.
+        description: Rebuild Kubernetes state while preserving containerd runtime and IPA PKI state.
       k8s_version:
         type: str
         default: "1.36"

@@ -9,9 +9,10 @@
 #   ipa_ca_profile_extra:   optional list of {line, regexp(optional)} entries added
 #                           to the .cfg (lineinfile semantics).
 #
-# The import scratch .cfg is an include-owned per-run tempfile on idm, minted
-# only inside the profile-missing block and removed at its end — steady state
-# never creates it and no residue lingers on idm.
+# Scratch .cfg files are include-owned per-run tempfiles on idm and removed at
+# the end of each mutation block. Missing profiles are imported from the IPA
+# default; existing profiles are exported, amended only when required lines or
+# metadata drift, and modified in place without changing their identity or links.
 #
 # `ipa certprofile-show` exits rc=2 (NOT_FOUND) when the profile is absent.
 #
@@ -19,6 +20,16 @@
 # scratch admin ticket at {{ kube_scratch_cache_dir }}/admin.ca_provision.ccache
 # (minted fresh by ipa-kubernetes-ca.yml before this chain runs) via
 # env: KRB5CCNAME.
+
+- name: "Ipa-ca-profile | derive desired profile attributes: {{ ipa_ca_profile_id }}"
+  ansible.builtin.set_fact:
+    _ipa_ca_profile_lines: >-
+      {{ [
+        {'regexp': '^profileId=', 'line': 'profileId=' ~ ipa_ca_profile_id},
+        {'regexp': '^visible=', 'line': 'visible=true'},
+        {'regexp': ('policyset.serverCertSet.1.default.params.name' | regex_escape) ~ '.*',
+         'line': 'policyset.serverCertSet.1.default.params.name=' ~ ipa_ca_profile_subject}
+      ] + (ipa_ca_profile_extra | default([])) }}
 
 - name: "Ipa-ca-profile | check if cert profile exists: {{ ipa_ca_profile_id }}"
   ansible.builtin.command: "ipa certprofile-show {{ ipa_ca_profile_id }}"
@@ -59,14 +70,6 @@
         regexp: "{{ item.regexp | default(omit) }}"
         line: "{{ item.line }}"
       loop: "{{ _ipa_ca_profile_lines }}"
-      vars:
-        _ipa_ca_profile_lines: >-
-          {{ [
-            {'regexp': '^profileId=', 'line': 'profileId=' ~ ipa_ca_profile_id},
-            {'regexp': '^visible=', 'line': 'visible=true'},
-            {'regexp': ('policyset.serverCertSet.1.default.params.name' | regex_escape) ~ '.*',
-             'line': 'policyset.serverCertSet.1.default.params.name=' ~ ipa_ca_profile_subject}
-          ] + (ipa_ca_profile_extra | default([])) }}
 
     - name: "Ipa-ca-profile | import the profile: {{ ipa_ca_profile_id }}"
       ansible.builtin.command: >-
@@ -82,3 +85,95 @@
       ansible.builtin.file:
         path: "{{ ipa_ca_profile_tmp.path }}"
         state: absent
+
+# Existing profiles are compared without leaving scratch state behind. The
+# shell exception is the IPA CLI export: there is no native certprofile module
+# in the installed collection. The probe uses a trap-cleaned shell tempfile and
+# is strictly read-only with respect to IPA; changed_when: false is truthful.
+- name: "Ipa-ca-profile | probe existing profile drift: {{ ipa_ca_profile_id }}"
+  when: ipa_ca_profile_show.rc == 0
+  block:
+    - name: "Ipa-ca-profile | compare required profile lines: {{ ipa_ca_profile_id }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        f="$(mktemp --suffix=.cfg)"
+        trap 'rm -f "$f"' EXIT
+        ipa certprofile-show --out "$f" {{ ipa_ca_profile_id | quote }} >/dev/null
+        drift=0
+        {% for item in _ipa_ca_profile_lines %}
+        if ! grep -Fqx -- {{ item.line | quote }} "$f"; then
+          drift=1
+        fi
+        {% endfor %}
+        if [ "$drift" -eq 1 ]; then
+          echo "PROFILE-DRIFTED"
+        else
+          echo "PROFILE-CLEAN"
+        fi
+      register: ipa_ca_profile_existing_probe
+      delegate_to: "{{ groups[idm_group] | first }}"
+      no_log: "{{ secure_logs }}"
+      changed_when: false
+      become: true
+      environment:
+        KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+    - name: "Ipa-ca-profile | decide whether to amend: {{ ipa_ca_profile_id }}"
+      ansible.builtin.set_fact:
+        ipa_ca_profile_existing_drifted: >-
+          {{ 'PROFILE-DRIFTED' in ipa_ca_profile_existing_probe.stdout
+             or not (ipa_ca_profile_show.stdout | regex_search('(?m)^ *Profile description: ' ~ (ipa_ca_profile_desc | regex_escape) ~ '[ \t]*$'))
+             or not (ipa_ca_profile_show.stdout | regex_search('(?im)^ *Store issued certificates: TRUE[ \t]*$')) }}
+
+- name: "Ipa-ca-profile | amend existing profile: {{ ipa_ca_profile_id }}"
+  when:
+    - ipa_ca_profile_show.rc == 0
+    - ipa_ca_profile_existing_drifted | default(false) | bool
+  block:
+    - name: "Ipa-ca-profile | mint per-run amendment scratch file: {{ ipa_ca_profile_id }}"
+      ansible.builtin.tempfile:
+        state: file
+        prefix: "profile-{{ ipa_ca_profile_id }}-"
+        suffix: .cfg
+      register: ipa_ca_profile_existing_tmp
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+
+    - name: "Ipa-ca-profile | export existing profile for amendment: {{ ipa_ca_profile_id }}"
+      ansible.builtin.command: >-
+        ipa certprofile-show --out {{ ipa_ca_profile_existing_tmp.path }}
+        {{ ipa_ca_profile_id }}
+      no_log: "{{ secure_logs }}"
+      changed_when: false
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+      environment:
+        KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+    - name: "Ipa-ca-profile | reconcile required profile lines: {{ ipa_ca_profile_id }}"
+      ansible.builtin.lineinfile:
+        path: "{{ ipa_ca_profile_existing_tmp.path }}"
+        regexp: "{{ item.regexp | default(omit) }}"
+        line: "{{ item.line }}"
+      loop: "{{ _ipa_ca_profile_lines }}"
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+
+    - name: "Ipa-ca-profile | modify profile in place: {{ ipa_ca_profile_id }}"
+      ansible.builtin.command: >-
+        ipa certprofile-mod {{ ipa_ca_profile_id }}
+        --file {{ ipa_ca_profile_existing_tmp.path }}
+        --desc "{{ ipa_ca_profile_desc }}" --store TRUE
+      no_log: "{{ secure_logs }}"
+      changed_when: true
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+      environment:
+        KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+    - name: "Ipa-ca-profile | remove the run amendment scratch file: {{ ipa_ca_profile_id }}"
+      ansible.builtin.file:
+        path: "{{ ipa_ca_profile_existing_tmp.path }}"
+        state: absent
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true

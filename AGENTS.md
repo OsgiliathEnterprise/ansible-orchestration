@@ -42,8 +42,7 @@ callers:
 main.yml
 |-- delete.yml                    [reset_kube]
 |   |-- drain-and-reset.yml
-|   |-- delete-ipa-cleanup.yml
-|       |-- _krb_ticket.yml       (admin ipa_cleanup ticket for the delegated ipa cleanup calls)
+|   |-- delete-ipa-cleanup.yml           (revokes discarded local certs; preserves CA/ACL/profiles)
 |   |-- delete-configuration.yml
 |       |-- destroy-kubelet-volumes.yml
 |       |-- role: robertdebock.reboot
@@ -130,11 +129,10 @@ This role never uses shell `kinit` or the ambient per-user ticket cache (`~/.k5.
   include the wrapper.
 - **Scratch cache directory** — `krb_ticket` shells to `kinit -c` and cannot create the
   cache's parent directory: `requirements.yml` creates the directory on every targeted host
-  **and on idm by delegation** (idm is never a play target), and `delete-ipa-cleanup.yml` —
-  which runs before requirements on the `reset_kube` path — carries the same delegated task
-  at its top. `requirements.yml` also sweeps superseded cache names (pre-refactor
-  `host_master.<per-file>` names and `admin.ca_fetch.ccache`) so re-runs on existing VMs
-  converge to the current convention.
+  **and on idm by delegation** (idm is never a play target). `requirements.yml` also sweeps
+  superseded cache names (pre-refactor `host_master.<per-file>` names, `admin.ca_fetch.ccache`,
+  and the retired `admin.ipa_cleanup.ccache`) so re-runs on existing VMs converge to the
+  current convention.
 - **Native keytab export** — the `kubeclusteradm` keytab is exported on idm with
   `kadmin.local -q "ktadd -norandkey -k {{ kube_idm_keytab_path }} ..."` (non-rotating,
   writes directly to the unit state directory). The file must be deleted before a

@@ -23,5 +23,11 @@
             kubernetes_volumes:
               - subtree: /artefactrepo
                 mountsize: 1
+  pre_tasks:
+    - name: Record reset preservation state and inject drift
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../_shared/reset-preservation-pre.yml"
+  post_tasks:
+    - name: Record reset preservation result
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../_shared/reset-preservation-post.yml"
   roles:
     - role: tcharl.ansible_orchestration

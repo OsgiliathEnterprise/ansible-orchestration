@@ -9,8 +9,6 @@
 # every targeted host AND on the IPA server: krb_ticket shells to `kinit -c`,
 # which cannot create the cache's parent directory, and idm is never a play
 # target of this role, so the idm-side copy must be created by delegation.
-# (delete-ipa-cleanup.yml, which runs before this file on the reset_kube path,
-# carries the same task at its top for the cleanup ticket.)
 
 - name: Requirements | create scratch Kerberos credential cache directory
   ansible.builtin.file:
@@ -52,6 +50,7 @@
     - host_master.scheduler.ccache
     - host_master.controller_manager.ccache
     - admin.ca_fetch.ccache
+    - admin.ipa_cleanup.ccache
 
 - name: Requirements | import swap role
   ansible.builtin.import_role:

@@ -36,9 +36,8 @@
 # the installed freeipa). Membership is therefore checked read-only via
 # `ipa caacl-show --all` (the Profiles: line) and the add runs only when the
 # profile is absent — the same if/grep pattern as ipa-cert-renewal.yml. This keeps
-# re-converge safe: delete-ipa-cleanup.yml deletes CA #2 but keeps its ACL (the
-# profile links survive the CA deletion), and a failed or partially skipped reset
-# can leave the chain intact.
+# re-converge safe: delete-ipa-cleanup.yml preserves CA #2, its ACL, and the
+# profile links, while this reconciliation repairs any missing relationship.
 
 - name: Ipa-kubeclusteradm-ca | link profiles to the kubeclusteradm ca-acl
   ansible.builtin.include_tasks: ipa-ca-link-profile.yml

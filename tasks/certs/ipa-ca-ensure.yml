@@ -86,8 +86,8 @@
   environment:
     KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
 
-# The ACL persists across destroy (delete-ipa-cleanup.yml keeps it and only
-# deletes CA #2), so the ACL may exist while the recreated CA is not a member.
+# The ACL persists across reset (delete-ipa-cleanup.yml preserves both the CA
+# and its ACL), so the membership check repairs only a missing CA link.
 - name: "Ipa-ca-ensure | add to its ca-acl: {{ ipa_ca_ensure_name }}"
   ansible.builtin.shell: |
     set -o pipefail

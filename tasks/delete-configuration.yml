@@ -1,4 +1,6 @@
 ---
+# Reset removes Kubernetes packages and state only. Containerd packages and
+# /etc/containerd, /opt/containerd, and /var/lib/containerd are preserved.
 
 - name: Delete-configuration | stop kubelet service
   ansible.builtin.service:
@@ -7,7 +9,6 @@
   failed_when: false
   with_items:
     - kubelet
-    - containerd
   become: Yes
 
 - name: Delete-configuration | clean stale kubeadm state
@@ -49,7 +50,6 @@
   ansible.builtin.package:
     name:
      - kubeadm
-     - containerd.io
      - kubectl
      - kubelet
      - kubernetes-cni
@@ -84,9 +84,6 @@
     - /var/lib/cni
     - /var/lib/kubelet
     - /usr/local/bin/kubectl-calico
-    - /etc/containerd
-    - /opt/containerd
-    - /var/lib/containerd
     - /root/.kube
     - /home/kubecreds
   failed_when: false

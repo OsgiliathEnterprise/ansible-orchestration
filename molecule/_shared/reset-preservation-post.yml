@@ -1,0 +1,84 @@
+---
+# Molecule-only post-role snapshot of the existing-host reset fixture.
+- name: Reset preservation | record containerd directory metadata after reset
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/containerd
+    - /opt/containerd
+    - /var/lib/containerd
+  register: reset_preservation_containerd_after_stats
+  when: reset_preservation_run | default(false) | bool
+  become: true
+
+- name: Reset preservation | record containerd version after reset
+  ansible.builtin.command: containerd --version
+  register: reset_preservation_containerd_after_version
+  changed_when: false
+  when: reset_preservation_run | default(false) | bool
+  become: true
+
+- name: Reset preservation | save containerd metadata after reset
+  ansible.builtin.copy:
+    content: |
+      version={{ reset_preservation_containerd_after_version.stdout }}
+      {% for result in reset_preservation_containerd_after_stats.results %}
+      path={{ result.item }} exists={{ result.stat.exists }} device={{ result.stat.dev | default('missing') }} inode={{ result.stat.inode | default('missing') }}
+      {% endfor %}
+    dest: /run/molecule-reset-preservation/containerd.after
+    owner: root
+    group: root
+    mode: '0600'
+  when: reset_preservation_run | default(false) | bool
+  become: true
+
+# Shell exception: IPA CLI is required to export CA fingerprints, profile IDs,
+# ACL relationships, and the repaired scheduler subject for testinfra assertions.
+- name: Reset preservation | record IPA state after reset
+  ansible.builtin.shell: |
+    set -euo pipefail
+    f="$(mktemp --suffix=.crt)"
+    trap 'rm -f "$f"' EXIT
+    for ca in kubernetes-ca kubeclusteradm; do
+      ipa ca-show "$ca" --certificate-out="$f" >/dev/null
+      fingerprint="$(openssl x509 -in "$f" -noout -fingerprint -sha256)"
+      printf 'ca=%s %s\n' "$ca" "$fingerprint"
+    done
+    for profile in kubeAdministrators kubernetesNodes kubeControllerManager kubeScheduler; do
+      ipa certprofile-show "$profile" | sed -n 's/^[[:space:]]*Profile ID:[[:space:]]*/profile=/p'
+    done
+    echo "acl=kubeclusteradm"
+    ipa caacl-show kubeclusteradm-acl --all
+    echo "acl=kubernetes-ca"
+    ipa caacl-show kubernetes-ca-acl --all
+    ipa certprofile-show --out "$f" kubeScheduler >/dev/null
+    grep '^policyset\.serverCertSet\.1\.default\.params\.name=' "$f" | sed 's/^/profile-subject=/' || true
+  register: reset_preservation_ipa_after
+  delegate_to: "{{ groups['ipaservers'] | first }}"
+  environment:
+    KRB5CCNAME: /run/krb5cc/admin.reset_preservation.ccache
+  run_once: true
+  when: reset_preservation_run | default(false) | bool
+  changed_when: false
+  become: true
+
+- name: Reset preservation | save IPA state after reset
+  ansible.builtin.copy:
+    content: "{{ reset_preservation_ipa_after.stdout }}\n"
+    dest: /run/molecule-reset-preservation/ipa.after
+    owner: root
+    group: root
+    mode: '0600'
+  run_once: true
+  when: reset_preservation_run | default(false) | bool
+  become: true
+
+- name: Reset preservation | remove scratch admin ticket
+  ansible.builtin.file:
+    path: /run/krb5cc/admin.reset_preservation.ccache
+    state: absent
+  delegate_to: "{{ groups['ipaservers'] | first }}"
+  run_once: true
+  when: reset_preservation_run | default(false) | bool
+  changed_when: false
+  become: true
