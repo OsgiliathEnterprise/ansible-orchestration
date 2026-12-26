@@ -56,6 +56,29 @@
       if idm_preferred_nic is defined and idmfacts.ansible_facts['ansible_' ~ (idm_preferred_nic | replace('-', '_'))] is defined
       else idmfacts.ansible_facts.ansible_default_ipv4.address | default(idmfacts.ansible_facts.ansible_all_ipv4_addresses[0]) }}
 
+- name: Facts | derive API server DNS names
+  ansible.builtin.set_fact:
+    kube_api_server_dns_names: >-
+      {{ ([orchestration_host_hostname, 'kubernetes-svc.' ~ company_domain, 'kubernetes-master.' ~ company_domain]
+          + ([kube_public_hostname] if (kube_public_hostname | default('') | length > 0) else [])
+          + (kube_alt_names | default([]))) | unique | list }}
+
+- name: Facts | derive API server SANs and front-proxy identity
+  ansible.builtin.set_fact:
+    kube_api_server_sans: >-
+      {{ (kube_api_server_dns_names | map('regex_replace', '^', 'DNS:') | list)
+         + ['IP:' ~ ((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)),
+            'IP:' ~ orchestration_master_ip] }}
+    kube_api_server_alias_http_services: >-
+      {{ kube_api_server_dns_names | difference([orchestration_host_hostname])
+         | map('regex_replace', '^', 'HTTP/') | list }}
+    kube_front_proxy_allowed_names: >-
+      {{ 'front-proxy-client' ~ (',' ~ kube_public_hostname if (kube_public_hostname | default('') | length > 0) else '') }}
+    kube_public_https_service: >-
+      {{ 'HTTPS/' ~ kube_public_hostname if (kube_public_hostname | default('') | length > 0) else '' }}
+    kube_public_kubeconfig_path: >-
+      {{ kube_credential_folder }}/{{ kube_public_hostname }}.kubeconfig
+
 - name: Facts | Current host ip
   ansible.builtin.debug:
     msg: "{{ orchestration_host_ip }}"

@@ -1,6 +1,7 @@
 ---
 # Pre-join CA ACL host grants (design D3): authorize every kube host to
-# self-enroll from both CAs BEFORE any self-enrollment task runs.
+# self-enroll from CA #1 and CA #2 BEFORE any self-enrollment task runs.
+# CA #3 is deliberately master-only and is granted by ipa-front-proxy-ca.yml.
 # ipa-cert-renewal.yml applies the same grants, but it runs late in the
 # converge — after the master cert swap (ipa-certs.yml) and the node join
 # (kube-install-join-node.yml) — and the CA ACL user category (usercat=all)

@@ -41,6 +41,9 @@
     ipa_ca_acl_grant_hosts_kubernetes_ca: "{{ groups[kube_masters_group] + groups[kube_nodes_group] }}"
     # CA #2 grants also cover the IPA server: its host principal renews certs.
     ipa_ca_acl_grant_hosts_kubeclusteradm: "{{ groups[idm_group] + groups[kube_masters_group] + groups[kube_nodes_group] }}"
+    # CA #3 is master-only; workers must never receive front-proxy issuance rights.
+    ipa_ca_acl_grant_hosts_front_proxy: "{{ groups[kube_masters_group] }}"
+    ipa_ca_acl_grant_services_front_proxy: "{{ [kube_public_https_service] if (kube_public_hostname | length > 0) else [] }}"
     ipa_ca_acl_grant_when: "{{ kube_masters_group in group_names }}"
   when: kube_masters_group in group_names
 

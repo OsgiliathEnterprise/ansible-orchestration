@@ -72,6 +72,12 @@
   when:
     - kube_masters_group in group_names
 
+- name: Create portable external consumer kubeconfig
+  ansible.builtin.include_tasks: external-kubeconfig.yml
+  when:
+    - kube_masters_group in group_names
+    - kube_public_hostname | length > 0
+
 - name: Patch kube configs to use IPA CA
   ansible.builtin.include_tasks: certs/ipa-pki-swap.yml
   when:

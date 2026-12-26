@@ -1,0 +1,179 @@
+---
+# CA #3 (kubernetes-front-proxy-ca) bootstrap.
+#
+# Unlike the two general-purpose Kubernetes CAs, this CA is used only for the
+# authenticating front-proxy identity. Its ACL therefore has no user or service
+# category grants: access is limited to the master host and, when configured,
+# the logical HTTPS/<public hostname> service principal.
+#
+# The admin ticket is minted by ipa-kubernetes-ca.yml as admin.ca_provision and
+# is inherited by every delegated IPA command below.
+
+- name: Ipa-front-proxy-ca | check if front-proxy CA exists
+  ansible.builtin.command: "ipa ca-show {{ ipa_front_proxy_ca_name }}"
+  register: ipa_front_proxy_ca_show
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  failed_when: ipa_front_proxy_ca_show.rc not in [0, 2]
+  changed_when: false
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | create lightweight front-proxy CA
+  ansible.builtin.command: >-
+    ipa ca-add {{ ipa_front_proxy_ca_name }}
+    --subject "CN={{ ipa_front_proxy_ca_name }},O={{ company_domain | upper }}"
+  when: ipa_front_proxy_ca_show.rc == 2
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: true
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | enable an existing disabled front-proxy CA
+  ansible.builtin.command: "ipa ca-enable {{ ipa_front_proxy_ca_name }}"
+  when: "ipa_front_proxy_ca_show.rc == 0 and 'Enabled: FALSE' in ipa_front_proxy_ca_show.stdout"
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: true
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | check if front-proxy CA ACL exists
+  ansible.builtin.command: "ipa caacl-show {{ ipa_front_proxy_ca_name }}-acl"
+  register: ipa_front_proxy_ca_acl_show
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  failed_when: ipa_front_proxy_ca_acl_show.rc not in [0, 2]
+  changed_when: false
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | create restricted front-proxy CA ACL
+  ansible.builtin.command: "ipa caacl-add {{ ipa_front_proxy_ca_name }}-acl"
+  when: ipa_front_proxy_ca_acl_show.rc == 2
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: true
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+# Heal an ACL left by an earlier broad configuration before adding explicit
+# members (FreeIPA categories and explicit members are mutually exclusive).
+- name: Ipa-front-proxy-ca | remove wildcard user category from front-proxy ACL
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ipa caacl-show {{ ipa_front_proxy_ca_name }}-acl --all | grep -q "^ *User category: all"; then
+      ipa caacl-mod {{ ipa_front_proxy_ca_name }}-acl --usercat=
+      echo "USERCAT-REMOVED"
+    else
+      echo "USERCAT-ABSENT"
+    fi
+  when: ipa_front_proxy_ca_acl_show.rc == 0
+  register: ipa_front_proxy_ca_usercat
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: "'USERCAT-REMOVED' in ipa_front_proxy_ca_usercat.stdout"
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | remove wildcard service category from front-proxy ACL
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ipa caacl-show {{ ipa_front_proxy_ca_name }}-acl --all | grep -q "^ *Service category: all"; then
+      ipa caacl-mod {{ ipa_front_proxy_ca_name }}-acl --servicecat=
+      echo "SERVICECAT-REMOVED"
+    else
+      echo "SERVICECAT-ABSENT"
+    fi
+  when: ipa_front_proxy_ca_acl_show.rc == 0
+  register: ipa_front_proxy_ca_servicecat
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: "'SERVICECAT-REMOVED' in ipa_front_proxy_ca_servicecat.stdout"
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | remove wildcard host category from front-proxy ACL
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ipa caacl-show {{ ipa_front_proxy_ca_name }}-acl --all | grep -q "^ *Host category: all"; then
+      ipa caacl-mod {{ ipa_front_proxy_ca_name }}-acl --hostcat=
+      echo "HOSTCAT-REMOVED"
+    else
+      echo "HOSTCAT-ABSENT"
+    fi
+  when: ipa_front_proxy_ca_acl_show.rc == 0
+  register: ipa_front_proxy_ca_hostcat
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: "'HOSTCAT-REMOVED' in ipa_front_proxy_ca_hostcat.stdout"
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | add front-proxy CA to its ACL
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ipa caacl-show {{ ipa_front_proxy_ca_name }}-acl --all | grep -qE "^ *CAs:.*{{ ipa_front_proxy_ca_name | regex_escape }}([, ]|$)"; then
+      echo "CA-ACL-PRESENT"
+    else
+      ipa caacl-add-ca {{ ipa_front_proxy_ca_name }}-acl --ca {{ ipa_front_proxy_ca_name }}
+      echo "CA-ACL-ADDED"
+    fi
+  register: ipa_front_proxy_ca_acl_member
+  delegate_to: "{{ groups[idm_group] | first }}"
+  no_log: "{{ secure_logs }}"
+  changed_when: "'CA-ACL-ADDED' in ipa_front_proxy_ca_acl_member.stdout"
+  become: true
+  environment:
+    KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | ensure static-subject front-proxy profile
+  ansible.builtin.include_tasks: ipa-ca-profile.yml
+  vars:
+    ipa_ca_profile_id: kubeFrontProxy
+    ipa_ca_profile_desc: Kubernetes authenticating front-proxy client certificate
+    ipa_ca_profile_subject: "CN=front-proxy-client, O=system:kube-front-proxy"
+
+- name: Ipa-front-proxy-ca | link front-proxy profiles to its ACL
+  ansible.builtin.include_tasks: ipa-ca-link-profile.yml
+  loop:
+    - kubeFrontProxy
+    - caIPAserviceCert
+  vars:
+    ipa_ca_link_acl: "{{ ipa_front_proxy_ca_name }}-acl"
+    ipa_ca_link_profile: "{{ item }}"
+
+- name: Ipa-front-proxy-ca | create public authenticating-proxy service principal
+  freeipa.ansible_freeipa.ipaservice:
+    ipaadmin_password: "{{ company_realm_password }}"
+    name: "{{ kube_public_https_service }}"
+    skip_host_check: true
+    force: true
+  delegate_to: "{{ groups[idm_group] | first }}"
+  become: true
+  no_log: "{{ secure_logs }}"
+  when: kube_public_hostname | length > 0
+
+- name: Ipa-front-proxy-ca | grant master host access to front-proxy CA
+  ansible.builtin.include_tasks: ipa-ca-acl-host.yml
+  vars:
+    ipa_ca_acl_name: "{{ ipa_front_proxy_ca_name }}-acl"
+    ipa_ca_acl_host: "{{ orchestration_host_hostname }}"
+    ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+
+- name: Ipa-front-proxy-ca | grant public service access to front-proxy CA
+  ansible.builtin.include_tasks: ipa-ca-acl-service.yml
+  vars:
+    ipa_ca_acl_name: "{{ ipa_front_proxy_ca_name }}-acl"
+    ipa_ca_acl_service: "{{ kube_public_https_service }}"
+    ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_provision.ccache"
+  when: kube_public_hostname | length > 0

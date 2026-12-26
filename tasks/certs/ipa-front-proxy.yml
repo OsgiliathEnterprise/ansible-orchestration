@@ -1,33 +1,16 @@
 ---
 
-# Steady-state gate: read the on-disk front-proxy client cert's issuer and validity.
-# When the cert is present, issued by CA #2 (kubeclusteradm) and outside the renewal
-# threshold, the whole enrollment chain below is skipped — otherwise the removal loop
-# forced a full re-enrollment (new key + CSR + ipacert re-request) on every converge.
-# Replay when the cert is missing, kubeadm-signed (NOT-CA2), or near expiry
-# (kube_cert_renewal_threshold_days).
-- name: Ipa-front-proxy | read front-proxy client cert issuer and validity for the gate
-  ansible.builtin.shell: |
-    set -o pipefail
-    crt="{{ kubernetes_certificates_path }}front-proxy-client.crt"
-    if [ ! -f "$crt" ]; then echo "NOT-CA2"; exit 0; fi
-    issuer=$(openssl x509 -in "$crt" -noout -issuer 2>/dev/null || echo MISSING)
-    end=$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null | cut -d= -f2)
-    if ! openssl x509 -in "$crt" -noout -checkend $(({{ kube_cert_renewal_threshold_days }} * 86400)) >/dev/null 2>&1; then
-      echo "EXPIRING $end"
-    fi
-    echo "$issuer"
-  args:
-    executable: /bin/bash
-  register: fp_cert_issuer
-  changed_when: false
-  become: true
-
+# Steady-state gate: check the on-disk front-proxy client cert's issuer, subject CN,
+# and validity via the shared certificate decision helper. When present, issued by
+# CA #3 with CN=front-proxy-client, and outside the renewal threshold, enrollment is
+# skipped; replay when missing, wrong CA, wrong CN, or near expiry.
 - name: Ipa-front-proxy | decide whether the front-proxy cert must be re-issued
-  ansible.builtin.set_fact:
-    fp_swap_needed: "{{ 'NOT-CA2' in fp_cert_issuer.stdout
-                        or 'EXPIRING' in fp_cert_issuer.stdout
-                        or ipa_kubeclusteradm_ca_name not in fp_cert_issuer.stdout }}"
+  ansible.builtin.include_tasks: _cert_swap_decision.yml
+  vars:
+    cert_swap_cert_path: "{{ kubernetes_certificates_path }}front-proxy-client.crt"
+    cert_swap_expected_issuer: "{{ ipa_front_proxy_ca_name }}"
+    cert_swap_expected_subject_cn: front-proxy-client
+    cert_swap_decision_fact: fp_swap_needed
 
 - name: Ipa-front-proxy | remove kubeadm front-proxy cert so IPA-signed one is created
   ansible.builtin.file:
@@ -51,8 +34,10 @@
     path: "{{ kubernetes_certificates_path }}front-proxy-client.csr"
     privatekey_path: "{{ kubernetes_certificates_path }}front-proxy-client.key"
     country_name: "{{ kube_credential_country_name }}"
-    organization_name: "{{ company_domain }}"
-    email_address: "{{ kube_credential_email_address }}"
+    # The CSR must carry the host identity for IPA's principal check; the
+    # kubeFrontProxy profile rewrites the issued subject to CN=front-proxy-client,
+    # O=system:kube-front-proxy.
+    organization_name: "system:kube-front-proxy"
     common_name: "{{ orchestration_host_hostname }}"
     key_usage:
       - digitalSignature
@@ -65,15 +50,16 @@
 # The master owns this certificate's identity, so it authenticates the request
 # with its own host ticket (C3): the shared phase ticket minted once by
 # ipa-certs.yml from the master's /etc/krb5.keytab (design D2), inherited via
-# env: KRB5CCNAME — no ipaadmin_password on the wire. The CA #2 ACL
-# (kubeclusteradm-acl, usercat=all + host grants) authorizes the host principal.
-- name: "Ipa-front-proxy | request front-proxy certificate from the kubeclusteradm CA (CA #2)"
+# env: KRB5CCNAME — no ipaadmin_password on the wire. The dedicated CA #3 ACL
+# grants only the master host for kubeFrontProxy; no wildcard user/service grant
+# is involved.
+- name: "Ipa-front-proxy | request front-proxy certificate from the front-proxy CA (CA #3)"
   freeipa.ansible_freeipa.ipacert:
-    ca: "{{ ipa_kubeclusteradm_ca_name }}"
+    ca: "{{ ipa_front_proxy_ca_name }}"
     principal: "host/{{ orchestration_host_hostname }}"
     csr_file: "{{ kubernetes_certificates_path }}front-proxy-client.csr"
     certificate_out: "{{ kubernetes_certificates_path }}front-proxy-client.crt"
-    profile_id: kubeAdministrators
+    profile_id: kubeFrontProxy
     state: requested
   no_log: "{{ secure_logs }}"
   become: true

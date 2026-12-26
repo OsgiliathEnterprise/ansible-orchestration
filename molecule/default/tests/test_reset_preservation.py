@@ -75,11 +75,15 @@ def test_ipa_identities_survive_reset(host):
         "CA certificates or certificate profiles changed identity"
     )
     assert any(line.startswith("ca=kubeclusteradm ") for line in before)
+    assert any(
+        line.startswith("ca=kubernetes-front-proxy-ca ") for line in before
+    )
     assert {
         "profile=kubeAdministrators",
         "profile=kubernetesNodes",
         "profile=kubeControllerManager",
         "profile=kubeScheduler",
+        "profile=kubeFrontProxy",
     }.issubset(before)
 
 
@@ -89,7 +93,10 @@ def test_ipa_profile_and_acl_drift_are_repaired(host):
     kubeclusteradm_acl = after.split("acl=kubeclusteradm\n", 1)[1].split(
         "acl=kubernetes-ca", 1
     )[0]
-    kubernetes_acl = after.split("acl=kubernetes-ca\n", 1)[1]
+    kubernetes_acl = after.split("acl=kubernetes-ca\n", 1)[1].split(
+        "acl=kubernetes-front-proxy-ca", 1
+    )[0]
+    front_proxy_acl = after.split("acl=kubernetes-front-proxy-ca\n", 1)[1]
     assert (
         "Profiles:" in kubeclusteradm_acl
         and "kubeScheduler" in kubeclusteradm_acl
@@ -97,6 +104,10 @@ def test_ipa_profile_and_acl_drift_are_repaired(host):
     assert (
         "Hosts:" in kubernetes_acl
         and "master.osgiliath.test" in kubernetes_acl
+    )
+    assert (
+        "Hosts:" in front_proxy_acl
+        and "master.osgiliath.test" in front_proxy_acl
     )
     assert (
         "profile-subject=policyset.serverCertSet.1.default.params.name="

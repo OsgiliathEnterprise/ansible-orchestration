@@ -14,6 +14,19 @@
     mode: "0755"
   become: true
 
+- name: Admin-user | check if admin client certificate exists
+  ansible.builtin.stat:
+    path: "{{ kube_credential_folder }}/kubeadm.crt"
+  register: kube_admin_cert_stat
+  become: true
+
+- name: Admin-user | decide whether the admin client certificate needs issuance or renewal
+  ansible.builtin.include_tasks: certs/_cert_swap_decision.yml
+  vars:
+    cert_swap_cert_path: "{{ kube_credential_folder }}/kubeadm.crt"
+    cert_swap_expected_issuer: "{{ ipa_kubeclusteradm_ca_name }}"
+    cert_swap_decision_fact: kube_admin_swap_needed
+
 # --- Legacy CSR cleanup ---------------------------------------------------
 # Before `use_common_name_for_san: false`, the openssl_csr module generated the
 # CSR with a `DNS:<CN>` SAN, which FreeIPA rejects for user principals
@@ -53,7 +66,9 @@
   loop:
     - "{{ kube_credential_folder }}/kubeadm.csr"
     - "{{ kube_credential_folder }}/kubeadm.pem"
-  when: kube_admin_csr_san.stdout | default('0') | int > 0
+  when:
+    - kube_admin_swap_needed | bool
+    - kube_admin_csr_san.stdout | default('0') | int > 0
 
 - name: Admin-user | generate RSA private key for admin client certificate
   community.crypto.openssl_privatekey:
@@ -61,6 +76,7 @@
     size: "{{ kube_credential_key_bits }}"
     type: RSA
     mode: "0600"
+  when: kube_admin_swap_needed | bool
   become: true
 
 - name: Admin-user | generate CSR for admin client certificate
@@ -78,12 +94,47 @@
     common_name: "{{ ipa_kube_admin_principal }}"
     country_name: "{{ kube_credential_country_name }}"
     use_common_name_for_san: false
+  when: kube_admin_swap_needed | bool
   become: true
 
-- name: Admin-user | check if admin client certificate exists
-  ansible.builtin.stat:
-    path: "{{ kube_credential_folder }}/kubeadm.crt"
-  register: kube_admin_cert_stat
+- name: Admin-user | read existing admin client certificate
+  ansible.builtin.slurp:
+    src: "{{ kube_credential_folder }}/kubeadm.crt"
+  when: kube_admin_cert_stat.stat.exists
+  register: kube_admin_current_cert
+  become: true
+
+- name: Admin-user | read kubeclusteradm CA for fullchain assembly
+  ansible.builtin.slurp:
+    src: "{{ kubernetes_certificates_path }}ca.crt.kubeclusteradm"
+  register: kube_admin_ca_cert
+  become: true
+
+- name: Admin-user | count certificates in the existing admin PEM
+  ansible.builtin.set_fact:
+    kube_admin_current_cert_count: >-
+      {{ kube_admin_current_cert.content | default('') | b64decode
+         | regex_findall('-----BEGIN CERTIFICATE-----') | length }}
+
+- name: Admin-user | decide whether an existing admin leaf needs chain upgrade
+  ansible.builtin.set_fact:
+    kube_admin_chain_upgrade_needed: >-
+      {{ kube_admin_cert_stat.stat.exists and kube_admin_current_cert_count == 1
+         and not (kube_admin_swap_needed | bool) }}
+
+- name: Admin-user | record whether the admin certificate changed
+  ansible.builtin.set_fact:
+    kube_admin_cert_changed: >-
+      {{ (kube_admin_swap_needed | bool) or (kube_admin_chain_upgrade_needed | bool) }}
+
+- name: Admin-user | upgrade existing single-leaf admin certificate in place
+  ansible.builtin.copy:
+    content: "{{ ([kube_admin_current_cert.content | b64decode, kube_admin_ca_cert.content | b64decode] | map('trim') | join('\n')) ~ '\n' }}"
+    dest: "{{ kube_credential_folder }}/kubeadm.crt"
+    owner: root
+    group: root
+    mode: "0644"
+  when: kube_admin_chain_upgrade_needed | bool
   become: true
 
 - name: Admin-user | mint enrollment ticket (keytab-first, password fallback)
@@ -104,7 +155,7 @@
         krb_ticket_keytab_path: "{{ kube_idm_keytab_path }}"
         krb_ticket_cache_purpose: cert_enroll
         krb_ticket_delegate_to: "{{ groups[idm_group] | first }}"
-      when: not kube_admin_cert_stat.stat.exists
+      when: kube_admin_swap_needed | bool
   rescue:
     - name: Admin-user | fall back to admin password ticket
       ansible.builtin.include_tasks: _krb_ticket.yml
@@ -117,18 +168,18 @@
         # ipacert consumer reads via KRB5CCNAME.
         krb_ticket_cache_slug: "{{ ipa_kube_admin_principal }}"
         krb_ticket_delegate_to: "{{ groups[idm_group] | first }}"
-      when: not kube_admin_cert_stat.stat.exists
+      when: kube_admin_swap_needed | bool
 
 - name: Admin-user | slurp admin client csr from master
   ansible.builtin.slurp:
     src: "{{ kube_credential_folder }}/kubeadm.csr"
   become: true
   register: kube_admin_csr
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
 - name: Admin-user | mint per-run enrollment staging directory on idm
   # Per-run root-only tempdir instead of fixed /tmp/kube-admin-enroll.{csr,crt}:
-  # only minted when the admin cert is absent (real enrollment), never leaves
+  # only minted when the admin cert is absent or due for renewal, never leaves
   # residue, and concurrent enrollments against the shared idm host cannot
   # collide. The always-changed tempfile pair is truthful inside this gate.
   # No mode parameter (tempfile has none): mkdtemp creates the directory
@@ -138,7 +189,7 @@
   register: kube_admin_enroll_tmp
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
 - name: Admin-user | stage admin client csr on idm for enrollment
   ansible.builtin.copy:
@@ -147,7 +198,7 @@
     mode: "0600"
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
 - name: "Admin-user | enroll CSR under the kubeclusteradm CA (CA #2, kubeAdministrators profile)"
   # Native FreeIPA enrollment module — the community.crypto `ipa` provider was
@@ -173,7 +224,7 @@
   no_log: "{{ secure_logs }}"
   environment:
     KRB5CCNAME: "{{ kube_scratch_cache_dir }}/kubeclusteradm.cert_enroll.ccache"
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
 - name: Admin-user | slurp enrolled admin client cert from idm
   ansible.builtin.slurp:
@@ -181,15 +232,15 @@
   delegate_to: "{{ groups[idm_group] | first }}"
   become: true
   register: kube_admin_crt
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
-- name: Admin-user | install enrolled admin client cert on master
+- name: Admin-user | install enrolled admin client fullchain on master
   ansible.builtin.copy:
-    content: "{{ kube_admin_crt.content | b64decode }}"
+    content: "{{ ([kube_admin_crt.content | b64decode, kube_admin_ca_cert.content | b64decode] | map('trim') | join('\n')) ~ '\n' }}"
     dest: "{{ kube_credential_folder }}/kubeadm.crt"
     mode: "0644"
   become: true
-  when: not kube_admin_cert_stat.stat.exists
+  when: kube_admin_swap_needed | bool
 
 - name: Admin-user | clean up the staging directory on idm
   # Steady state (cert exists): the tempdir was never minted, the registered
@@ -233,8 +284,8 @@
     kubectl config unset kubernetes-admin.client-key-data --kubeconfig=/etc/kubernetes/admin.conf || true
     kubectl config use-context kubernetes-admin@kubernetes --kubeconfig=/etc/kubernetes/admin.conf
   become: true
-  when: kube_admin_conf_cert_before.stdout != kube_credential_folder + '/kubeadm.crt'
-  changed_when: kube_admin_conf_cert_before.stdout != kube_credential_folder + '/kubeadm.crt'
+  when: kube_admin_conf_cert_before.stdout != kube_credential_folder + '/kubeadm.crt' or kube_admin_cert_changed | bool
+  changed_when: kube_admin_conf_cert_before.stdout != kube_credential_folder + '/kubeadm.crt' or kube_admin_cert_changed | bool
 
 - name: Admin-user | verify admin.conf references the IPA-issued certificate
   # Read-only kubeconfig inspection (config view): changed_when: false is

@@ -42,7 +42,7 @@ callers:
 main.yml
 |-- delete.yml                    [reset_kube]
 |   |-- drain-and-reset.yml
-|   |-- delete-ipa-cleanup.yml           (revokes discarded local certs; preserves CA/ACL/profiles)
+|   |-- delete-ipa-cleanup.yml           (revokes discarded local certs; preserves CAs, ACLs, and profiles)
 |   |-- delete-configuration.yml
 |       |-- destroy-kubelet-volumes.yml
 |       |-- role: robertdebock.reboot
@@ -52,7 +52,7 @@ main.yml
 |       |-- role: geerlingguy.containerd
 |-- fix-requirements.yml          [kube_masters_group or kube_nodes_group]
 |-- prereq.yml
-|-- facts.yml
+|-- facts.yml                   (derived API SANs, public endpoint identity and kubeconfig path)
 |-- cri.yml
 |-- firewall.yml                  [role: tcharl.ansible_routing x3]
 |-- kube-install.yml              [master: kubeadm init | node: packages only]
@@ -60,6 +60,7 @@ main.yml
 |-- certs/ipa-certs.yml           [kube_masters_group]
 |   |-- certs/ipa-kubernetes-ca.yml     (CA #1: serving cert / trust anchor; -> ../_krb_ticket.yml admin ca_provision)
 |   |-- certs/ipa-kubeclusteradm-ca.yml (CA #2: client certs)
+|   |-- certs/ipa-front-proxy-ca.yml    (CA #3: dedicated front-proxy trust; restricted ACL/profile)
 |   |-- certs/ipa-ca-acl-prejoin.yml    (pre-join CA ACL grants; -> _ipa-ca-acl-grants.yml)
 |   |-- _krb_ticket.yml           (D1: admin ca_download ticket minted idm-local for the CA-fetch shuttle)
 |   |-- certs/ipa-master.yml
@@ -77,7 +78,9 @@ main.yml
 |   |-- _krb_ticket.yml           (Vault-password probe + keytab/password verify pair, delegated to idm)
 |-- admin-user.yml                [kube_masters_group; CA #2 cert + admin.conf re-embed + kubectl get nodes verification]
 |   |-- _krb_ticket.yml           (keytab-first block + admin-password rescue pinned to the shared cert_enroll cache)
+|-- external-kubeconfig.yml       [kube_masters_group; optional public consumer kubeconfig]
 |-- certs/ipa-pki-swap.yml        [kube_masters_group]
+|   |-- certs/kubeadm-config-sync.yml (reconcile ClusterConfiguration extraArgs with static pods)
 |   |-- certs/calico-ca-recovery.yml  (no-op when Calico is not installed)
 |   |-- certs/coredns-ca-recovery.yml  (no-op when CoreDNS is not installed)
 |-- kube-firewall.yml             [kube_masters_group or kube_nodes_group]

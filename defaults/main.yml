@@ -14,8 +14,8 @@ ipa_kube_admin_principal: "kubeclusteradm"
 # deliberately carries no email DN component: the kubeAdministrators profile
 # builds the issued certificate DN from the CSR's CN only.
 ipa_kube_admin_email: "clusteradmin.kubeclusteradm@osgiliath.test"
-# Second FreeIPA CA that signs all K8s *client* certificates (front-proxy, kubelet,
-# node, admin). CA #1 (kubernetes-ca) signs the API server *serving* cert and the
+# Second FreeIPA CA that signs K8s client certificates (kubelet, node, admin).
+# CA #1 (kubernetes-ca) signs the API server *serving* cert and the
 # kubeadm-generated controller-manager/scheduler client certs; CA #2 is the
 # kubeclusteradm CA. See tasks/certs/ipa-kubeclusteradm-ca.yml.
 ipa_kubeclusteradm_ca_name: "kubeclusteradm"
@@ -23,6 +23,14 @@ ipa_kubeclusteradm_ca_name: "kubeclusteradm"
 # used by tasks/certs/ipa-kubernetes-ca.yml; used as the expected issuer by the
 # apiserver serving-cert idempotence gate in tasks/certs/ipa-certs.yml.
 ipa_kubernetes_ca_name: "kubernetes-ca"
+# CA #3 signs only the authenticating front-proxy client certificate.
+ipa_front_proxy_ca_name: "kubernetes-front-proxy-ca"
+# Optional consumer-facing API endpoint. When set, its DNS name is added to the
+# serving certificate and a portable consumer kubeconfig is generated.
+kube_public_hostname: ""
+# When true, the external endpoint uses public/system roots and the consumer
+# kubeconfig omits the internal FreeIPA certificate-authority data.
+kube_public_tls_externally_managed: true
 # Pod network/Calico IP pool CIDR. Keep it disjoint from kube_service_cidr and host networks;
 # CoreDNS's ClusterIP is derived from kube_service_cidr (orchestration_kube_dns_ip below).
 kube_cidr: "192.168.0.0/16"

@@ -1,18 +1,20 @@
 ---
-# PKI swap onto the FreeIPA two-CA model:
+# PKI swap onto the FreeIPA three-CA model:
 #
 #   CA #1 (kubernetes-ca) — the cluster trust anchor: signs the API server
 #   *serving* cert (apiserver.crt) and stays as ca.crt (the kubeconfig
 #   certificate-authority).
-#   CA #2 (kubeclusteradm) — the client CA: signs the front-proxy, kubelet,
-#   node, admin, controller-manager and scheduler client certs (the latter two
-#   re-issued from CA #2 via static-subject profiles; the kubeadm originals are
-#   replaced in-place). Its CA cert is fetched to ca.crt.kubeclusteradm
-#   (provisioned by ipa-kubeclusteradm-ca.yml).
+#   CA #2 (kubeclusteradm) — the general client CA: signs kubelet, node, admin,
+#   controller-manager and scheduler client certs. Its CA cert is fetched to
+#   ca.crt.kubeclusteradm (provisioned by ipa-kubeclusteradm-ca.yml).
+#   CA #3 (kubernetes-front-proxy-ca) — the isolated authenticating front-proxy
+#   CA. Its CA cert is fetched to front-proxy-ca.crt (provisioned by
+#   ipa-front-proxy-ca.yml).
 #   ca-bundle.crt = CA #2 + CA #1 — fed to --client-ca-file / --root-ca-file
-#   so both CA-signed certs validate. The steady-state trust surface is exactly
-#   these two IPA-issued CAs: the kubeadm self-signed CA is retired (deleted from
-#   disk, KCM signing disabled) at the end of ipa-pki-swap.yml.
+#   so both CA-signed certs validate. CA #3 is deliberately not in that bundle:
+#   it is used only by --requestheader-client-ca-file. The kubeadm self-signed
+#   CA is retired (deleted from disk, KCM signing disabled) at the end of
+#   ipa-pki-swap.yml.
 
 - name: Ipa-certs | create kubernetes pki directory
   ansible.builtin.file:
@@ -55,6 +57,9 @@
 
 - name: "Ipa-certs | delegate kubeclusteradm CA (CA #2) creation to IPA"
   ansible.builtin.include_tasks: ipa-kubeclusteradm-ca.yml
+
+- name: "Ipa-certs | delegate front-proxy CA (CA #3) creation to IPA"
+  ansible.builtin.include_tasks: ipa-front-proxy-ca.yml
 
 # Host grants must precede every self-enrollment in this play (design D3):
 # usercat=all covers users only, so host-principal enrollment against CA #1 /
@@ -109,6 +114,7 @@
   loop:
     - "{{ kubernetes_certificates_path }}ca.crt.new"
     - "{{ kubernetes_certificates_path }}ca.crt.kubeclusteradm"
+    - "{{ kubernetes_certificates_path }}front-proxy-ca.crt"
   register: kube_ca_installed_stat
   become: true
 
@@ -140,6 +146,7 @@
   loop:
     - "{{ ipa_kubernetes_ca_name }}"
     - "{{ ipa_kubeclusteradm_ca_name }}"
+    - "{{ ipa_front_proxy_ca_name }}"
   register: kube_ca_published_fp
   changed_when: false
   no_log: "{{ secure_logs }}"
@@ -193,6 +200,17 @@
       environment:
         KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_download.ccache"
 
+    - name: "Ipa-certs | download front-proxy CA (CA #3) from IPA to the run fetch directory"
+      ansible.builtin.shell: |
+        set -o pipefail
+        ipa ca-show {{ ipa_front_proxy_ca_name }} --certificate-out={{ kube_ca_fetch_tmp.path }}/front-proxy-ca.crt
+      no_log: "{{ secure_logs }}"
+      changed_when: false
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+      environment:
+        KRB5CCNAME: "{{ kube_scratch_cache_dir }}/admin.ca_download.ccache"
+
     - name: "Ipa-certs | slurp kubernetes-ca (CA #1) from idm"
       ansible.builtin.slurp:
         src: "{{ kube_ca_fetch_tmp.path }}/ca.crt.new"
@@ -206,6 +224,13 @@
       delegate_to: "{{ groups[idm_group] | first }}"
       become: true
       register: ca_fetch_ca2
+
+    - name: "Ipa-certs | slurp front-proxy CA (CA #3) from idm"
+      ansible.builtin.slurp:
+        src: "{{ kube_ca_fetch_tmp.path }}/front-proxy-ca.crt"
+      delegate_to: "{{ groups[idm_group] | first }}"
+      become: true
+      register: ca_fetch_ca3
 
     - name: "Ipa-certs | install kubernetes-ca (CA #1) from shuttle"
       ansible.builtin.copy:
@@ -225,6 +250,16 @@
         mode: '0644'
       become: true
 
+    - name: "Ipa-certs | install front-proxy CA (CA #3) from shuttle"
+      ansible.builtin.copy:
+        content: "{{ ca_fetch_ca3.content | b64decode }}"
+        dest: "{{ kubernetes_certificates_path }}front-proxy-ca.crt"
+        owner: root
+        group: root
+        mode: '0644'
+      register: front_proxy_ca_install
+      become: true
+
     - name: Ipa-certs | remove the run fetch directory on idm
       ansible.builtin.file:
         path: "{{ kube_ca_fetch_tmp.path }}"
@@ -240,8 +275,9 @@
   changed_when: false
 
 # The client CA bundle (ca-bundle.crt) is the merged kubeclusteradm (CA #2) +
-# kubernetes-ca (CA #1). CA #2 signs the client certs (front-proxy, kubelet, node,
-# admin); CA #1 signs the API server serving cert. The kubeadm CA is no longer part
+# kubernetes-ca (CA #1). CA #2 signs kubelet, node and admin client certs; CA #1
+# signs the API server serving cert. CA #3 signs only the front-proxy client cert
+# and is installed separately as front-proxy-ca.crt. The kubeadm CA is no longer part
 # of the bundle — it is kept only as ca.crt.kubeadm for --cluster-signing-cert-file
 # (CSR-based signing) and the CA #1 serving cert.
 - name: "Ipa-certs | read kubeclusteradm CA (CA #2) certificate for bundle"
@@ -306,6 +342,16 @@
     path: /etc/kubernetes/manifests/kube-apiserver.yaml
     regexp: '--client-ca-file=/etc/kubernetes/pki/ca\.crt'
     replace: '--client-ca-file=/etc/kubernetes/pki/ca-bundle.crt'
+  become: true
+
+# Keep the authenticating-proxy identity list aligned with the dedicated CA #3
+# trust plane. Reconciled here alongside --client-ca-file so all manifest edits
+# execute in one static-pod cycle before the readiness gate below.
+- name: Ipa-certs | reconcile API server requestheader allowed names
+  ansible.builtin.replace:
+    path: /etc/kubernetes/manifests/kube-apiserver.yaml
+    regexp: '--requestheader-allowed-names=[^\s]+'
+    replace: '--requestheader-allowed-names={{ kube_front_proxy_allowed_names }}'
   become: true
 
 # controller-manager trusts the merged bundle for client CA validation and root-CA
@@ -436,6 +482,7 @@
   vars:
     cert_swap_cert_path: "{{ kubernetes_certificates_path }}apiserver.crt"
     cert_swap_expected_issuer: "{{ ipa_kubernetes_ca_name }}"
+    cert_swap_required_sans: "{{ kube_api_server_dns_names }}"
     cert_swap_decision_fact: apiserver_swap_needed
 
 - name: Ipa-certs | remove kubeadm apiserver cert so IPA-signed one is created
@@ -444,6 +491,7 @@
     state: absent
   loop:
     - "{{ kubernetes_certificates_path }}apiserver.crt"
+    - "{{ kubernetes_certificates_path }}apiserver.leaf.crt"
     - "{{ kubernetes_certificates_path }}apiserver.key"
     - "{{ kubernetes_certificates_path }}apiserver.csr"
   when: apiserver_swap_needed
@@ -486,7 +534,11 @@
     path: /etc/kubernetes/manifests/kube-apiserver.yaml
     mode: '0600'
     state: touch
-  when: apiserver_swap_needed
+  when: >-
+    (apiserver_swap_needed | bool)
+    or (apiserver_chain_upgrade_needed | default(false) | bool)
+    or (fp_swap_needed | bool)
+    or (front_proxy_ca_install is defined and front_proxy_ca_install is changed)
   become: true
 
 # Anchored to the IPA CA only: a still-stale serving cert must NOT pass — this gate asserts the

@@ -1,0 +1,135 @@
+---
+# Reconcile kubeadm's ClusterConfiguration with the post-swap static-pod flags.
+# The merge writes v1beta3 extraArgs as a map and v1beta4 as a list of
+# {name, value} objects, repairing any drifted representation.
+
+- name: Kubeadm-config-sync | read kubeadm-config ConfigMap
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: ConfigMap
+    namespace: kube-system
+    name: kubeadm-config
+    kubeconfig: "{{ kube_config_path }}"
+    context: kubernetes-admin@kubernetes
+  register: kubeadm_config_map
+  become: true
+
+- name: Kubeadm-config-sync | assert ClusterConfiguration exists
+  ansible.builtin.assert:
+    that:
+      - kubeadm_config_map.resources | length == 1
+      - kubeadm_config_map.resources[0].data.ClusterConfiguration is defined
+    fail_msg: kube-system/kubeadm-config does not contain ClusterConfiguration
+
+- name: Kubeadm-config-sync | parse ClusterConfiguration
+  ansible.builtin.set_fact:
+    kubeadm_cluster_config: >-
+      {{ kubeadm_config_map.resources[0].data.ClusterConfiguration | from_yaml }}
+
+- name: Kubeadm-config-sync | read raw API server extraArgs
+  ansible.builtin.set_fact:
+    kubeadm_api_extra_args_raw: >-
+      {{ kubeadm_cluster_config.apiServer.extraArgs | default({}, true) }}
+
+- name: Kubeadm-config-sync | read raw controller-manager extraArgs
+  ansible.builtin.set_fact:
+    kubeadm_controller_extra_args_raw: >-
+      {{ kubeadm_cluster_config.controllerManager.extraArgs | default({}, true) }}
+
+- name: Kubeadm-config-sync | normalize API server extraArgs to a map
+  ansible.builtin.set_fact:
+    kubeadm_api_extra_args_map: >-
+      {{ kubeadm_api_extra_args_raw if (kubeadm_api_extra_args_raw is mapping)
+         else (kubeadm_api_extra_args_raw | items2dict(key_name='name', value_name='value')) }}
+
+- name: Kubeadm-config-sync | normalize controller-manager extraArgs to a map
+  ansible.builtin.set_fact:
+    kubeadm_controller_extra_args_map: >-
+      {{ kubeadm_controller_extra_args_raw if (kubeadm_controller_extra_args_raw is mapping)
+         else (kubeadm_controller_extra_args_raw | items2dict(key_name='name', value_name='value')) }}
+
+- name: Kubeadm-config-sync | detect API server extraArgs representation
+  ansible.builtin.set_fact:
+    kubeadm_api_extra_args_list_form: >-
+      {{ kubeadm_cluster_config.apiVersion | default('kubeadm.k8s.io/v1beta4') != 'kubeadm.k8s.io/v1beta3' }}
+
+- name: Kubeadm-config-sync | detect controller-manager extraArgs representation
+  ansible.builtin.set_fact:
+    kubeadm_controller_extra_args_list_form: >-
+      {{ kubeadm_cluster_config.apiVersion | default('kubeadm.k8s.io/v1beta4') != 'kubeadm.k8s.io/v1beta3' }}
+
+- name: Kubeadm-config-sync | merge desired API server flags
+  ansible.builtin.set_fact:
+    kubeadm_api_extra_args_merged: >-
+      {{ kubeadm_api_extra_args_map | combine({
+           'client-ca-file': '/etc/kubernetes/pki/ca-bundle.crt',
+           'requestheader-client-ca-file': '/etc/kubernetes/pki/front-proxy-ca.crt',
+           'requestheader-allowed-names': kube_front_proxy_allowed_names
+         }) }}
+
+- name: Kubeadm-config-sync | merge desired controller-manager flags
+  ansible.builtin.set_fact:
+    kubeadm_controller_extra_args_merged: >-
+      {{ kubeadm_controller_extra_args_map | combine({
+           'root-ca-file': '/etc/kubernetes/pki/ca-bundle.crt',
+           'client-ca-file': '/etc/kubernetes/pki/ca-bundle.crt',
+           'cluster-signing-cert-file': '',
+           'cluster-signing-key-file': ''
+         }) }}
+
+- name: Kubeadm-config-sync | merge desired API server certSANs
+  ansible.builtin.set_fact:
+    kubeadm_api_cert_sans_patched: >-
+      {{ ((kubeadm_cluster_config.apiServer.certSANs | default([], true))
+          + kube_api_server_dns_names
+          + [orchestration_master_ip | ansible.utils.ipaddr,
+             (kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)])
+         | unique | list }}
+
+- name: Kubeadm-config-sync | restore API server extraArgs representation
+  ansible.builtin.set_fact:
+    kubeadm_api_extra_args_patched: >-
+      {{ kubeadm_api_extra_args_merged if not (kubeadm_api_extra_args_list_form | bool)
+         else (kubeadm_api_extra_args_merged | dict2items(key_name='name', value_name='value')
+            | sort(attribute='name') | list) }}
+
+- name: Kubeadm-config-sync | restore controller-manager extraArgs representation
+  ansible.builtin.set_fact:
+    kubeadm_controller_extra_args_patched: >-
+      {{ kubeadm_controller_extra_args_merged if not (kubeadm_controller_extra_args_list_form | bool)
+         else (kubeadm_controller_extra_args_merged | dict2items(key_name='name', value_name='value')
+            | sort(attribute='name') | list) }}
+
+- name: Kubeadm-config-sync | build updated ClusterConfiguration
+  ansible.builtin.set_fact:
+    kubeadm_cluster_config_updated: >-
+      {{ kubeadm_cluster_config
+         | combine({'apiServer': {'extraArgs': kubeadm_api_extra_args_patched, 'certSANs': kubeadm_api_cert_sans_patched}}, recursive=true)
+         | combine({'controllerManager': {'extraArgs': kubeadm_controller_extra_args_patched}}, recursive=true) }}
+
+- name: Kubeadm-config-sync | decide whether ConfigMap drift exists
+  ansible.builtin.set_fact:
+    kubeadm_config_changed: >-
+      {{ kubeadm_cluster_config_updated != kubeadm_cluster_config }}
+
+- name: Kubeadm-config-sync | patch kubeadm-config only when normalized state differs
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: ConfigMap
+    namespace: kube-system
+    name: kubeadm-config
+    kubeconfig: "{{ kube_config_path }}"
+    context: kubernetes-admin@kubernetes
+    state: present
+    wait: false
+    resource_definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: kubeadm-config
+        namespace: kube-system
+      data: >-
+        {{ kubeadm_config_map.resources[0].data | default({})
+           | combine({'ClusterConfiguration': kubeadm_cluster_config_updated | to_yaml}) }}
+  become: true
+  when: kubeadm_config_changed | bool

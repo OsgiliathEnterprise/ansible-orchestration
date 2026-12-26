@@ -41,6 +41,18 @@ argument_specs:
         type: str
         default: kubeclusteradm
         description: Name of the FreeIPA lightweight CA signing the Kubernetes client certificates.
+      ipa_front_proxy_ca_name:
+        type: str
+        default: kubernetes-front-proxy-ca
+        description: Name of the dedicated FreeIPA lightweight CA signing authenticating front-proxy certificates.
+      kube_public_hostname:
+        type: str
+        default: ""
+        description: Optional public DNS hostname under which an external reverse proxy exposes the Kubernetes API server.
+      kube_public_tls_externally_managed:
+        type: bool
+        default: true
+        description: Whether the public endpoint terminates externally trusted TLS (ACME) rather than internal FreeIPA PKI.
       nfs_mountpoints:
         type: list
         elements: dict
