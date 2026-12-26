@@ -354,6 +354,7 @@
             kubeconfig: "{{ kube_config_path }}"
             context: kubernetes-admin@kubernetes
           become: true
+          no_log: "{{ not (calico_recovery_verbose_logs | bool) }}"
           register: calico_pods
 
         - name: Calico-ca-recovery | collect cluster nodes for failure report
@@ -363,6 +364,7 @@
             kubeconfig: "{{ kube_config_path }}"
             context: kubernetes-admin@kubernetes
           become: true
+          no_log: "{{ not (calico_recovery_verbose_logs | bool) }}"
           register: cluster_nodes
 
         # Generation state distinguishes controller lag (observedGeneration behind generation: the
@@ -376,6 +378,7 @@
             kubeconfig: "{{ kube_config_path }}"
             context: kubernetes-admin@kubernetes
           become: true
+          no_log: "{{ not (calico_recovery_verbose_logs | bool) }}"
           register: calico_ds_info
 
         # Events are namespaced with a ~1h TTL, far longer than the timeout-to-fail window, so the
@@ -391,6 +394,7 @@
             kubeconfig: "{{ kube_config_path }}"
             context: kubernetes-admin@kubernetes
           become: true
+          no_log: "{{ not (calico_recovery_verbose_logs | bool) }}"
           register: calico_events
 
         # Pod readiness lives in the Ready condition (status.conditions: type=Ready, status="True" —
@@ -408,6 +412,7 @@
           loop: "{{ calico_pods.resources | default([]) | selectattr('spec.nodeName', 'defined') | list }}"
           loop_control:
             loop_var: pod
+            label: "{{ pod.metadata.name | default('<unnamed>') }}"
 
         # Opposite of the Ready condition above; kept as full pod objects so the failure report can
         # name phase and Ready-condition detail per pod.
@@ -420,9 +425,11 @@
                         | selectattr('type', 'equalto', 'Ready')
                         | selectattr('status', 'equalto', 'True') | list | length) == 0
                     else []) }}
+          no_log: "{{ not (calico_recovery_verbose_logs | bool) }}"
           loop: "{{ calico_pods.resources | default([]) }}"
           loop_control:
             loop_var: pod
+            label: "{{ pod.metadata.name | default('<unnamed>') }}"
 
         # One evidence line per non-Ready pod: node, phase, Ready-condition message, most recent
         # event reason + message. Single namespace-wide event list (1 API call, no per-pod
@@ -456,6 +463,7 @@
           loop: "{{ not_ready_pods | default([]) }}"
           loop_control:
             loop_var: pod
+            label: "{{ pod.metadata.name | default('<unnamed>') }}"
 
         - name: Calico-ca-recovery | calico-node DaemonSet generation state
           ansible.builtin.set_fact:

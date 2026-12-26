@@ -14,6 +14,10 @@
 #                                           re-assert additionally covers the
 #                                           IPA server (its host principal
 #                                           renews certs too).
+#   ipa_ca_acl_grant_hosts_front_proxy:     optional master hosts granted the
+#                                           dedicated front-proxy CA (CA #3).
+#   ipa_ca_acl_grant_services_front_proxy:  optional logical services granted the
+#                                           front-proxy CA (normally HTTPS/<public>).
 #   ipa_ca_acl_grant_when:                  optional gate (default true). The
 #                                           renewal call site scopes the whole
 #                                           wrapper to the master; the pre-join
@@ -48,5 +52,23 @@
   vars:
     ipa_ca_acl_name: "{{ ipa_kubeclusteradm_ca_name }}-acl"
     ipa_ca_acl_host: "{{ hostvars[item].orchestration_host_hostname | default(hostvars[item].hostname | default(item)) }}"
+    ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_acl.ccache"
+  when: ipa_ca_acl_grant_when | default(true) | bool
+
+- name: Ipa-ca-acl-grants | grant front-proxy CA access to the target hosts
+  ansible.builtin.include_tasks: ipa-ca-acl-host.yml
+  loop: "{{ ipa_ca_acl_grant_hosts_front_proxy | default([]) }}"
+  vars:
+    ipa_ca_acl_name: "{{ ipa_front_proxy_ca_name }}-acl"
+    ipa_ca_acl_host: "{{ hostvars[item].orchestration_host_hostname | default(hostvars[item].hostname | default(item)) }}"
+    ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_acl.ccache"
+  when: ipa_ca_acl_grant_when | default(true) | bool
+
+- name: Ipa-ca-acl-grants | grant front-proxy CA access to the target services
+  ansible.builtin.include_tasks: ipa-ca-acl-service.yml
+  loop: "{{ ipa_ca_acl_grant_services_front_proxy | default([]) }}"
+  vars:
+    ipa_ca_acl_name: "{{ ipa_front_proxy_ca_name }}-acl"
+    ipa_ca_acl_service: "{{ item }}"
     ipa_ca_acl_ccache: "{{ kube_scratch_cache_dir }}/admin.ca_acl.ccache"
   when: ipa_ca_acl_grant_when | default(true) | bool

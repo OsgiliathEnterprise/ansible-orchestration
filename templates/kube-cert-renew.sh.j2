@@ -8,11 +8,11 @@
 #   - cluster-admin client cert: kubeclusteradm user keytab (master only)
 #   - node-client: host keytab (nodes only), principal host/<node>
 # The CA split mirrors the issuance split: the API server serving cert is renewed
-# from the kubernetes-ca (CA #1); the client certs (front-proxy, controller-manager,
-# scheduler, cluster-admin, node-client) are renewed from the
-# {{ ipa_kubeclusteradm_ca_name }} (CA #2) CA that issued them. The profiles rewrite
-# the CSR subject and the existing private key is reused, so renewed certificates
-# keep exactly the same identity as the originals.
+# from kubernetes-ca (CA #1); controller-manager, scheduler, cluster-admin and
+# node-client are renewed from {{ ipa_kubeclusteradm_ca_name }} (CA #2); the
+# front-proxy client is renewed from {{ ipa_front_proxy_ca_name }} (CA #3).
+# The profiles rewrite CSR subjects and existing private keys are reused. API and
+# admin certificates are rebuilt as leaf + issuing-sub-CA fullchains.
 # Renewal is eligibility-gated: a cert is only re-issued when its remaining validity
 # drops below RENEW_THRESHOLD_DAYS, so ticks with nothing due are cheap no-ops.
 set -euo pipefail
@@ -32,8 +32,12 @@ HOSTNAME="{{ orchestration_host_hostname }}"
 DOMAIN="{{ company_domain }}"
 PKI_DIR="{{ kubernetes_certificates_path | regex_replace('/+$', '') }}"
 CRED_DIR="{{ kube_credential_folder }}"
-SERVICE_IP="{{ (kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1) }}"
-MASTER_IP="{{ orchestration_master_ip }}"
+{% if kube_masters_group in group_names %}
+API_SANS="{{ kube_api_server_sans | join(',') }}"
+PUBLIC_HOSTNAME="{{ kube_public_hostname }}"
+PUBLIC_KUBECONFIG="{{ kube_public_kubeconfig_path }}"
+EXTERNAL_TLS="{{ kube_public_tls_externally_managed | bool | lower }}"
+{% endif %}
 # Overridable via environment so eligibility can be forced for testing.
 RENEW_THRESHOLD_DAYS="${RENEW_THRESHOLD_DAYS:-{{ kube_cert_renewal_threshold_days | default(30) }}}"
 
@@ -54,13 +58,13 @@ eligible() {
   return 1
 }
 
-# request <label> <keytab> <keyfile> <dest-crt> <principal> <profile> <subject> <ca> [extra openssl req args] [kinit principal]
-# <ca> is the CA the certificate was issued by: kubernetes-ca (CA #1) for the API
-# server serving cert, {{ ipa_kubeclusteradm_ca_name }} (CA #2) for the client certs.
-# The kinit principal defaults to the host principal (the usual case); the admin cert is
-# requested from a user keytab whose only entry is the kubeclusteradm principal.
+# request <label> <keytab> <keyfile> <dest-crt> <principal> <profile> <subject> <ca> [extra openssl req args] [kinit principal] [chain-file]
+# <ca> is the issuing CA. The optional chain-file is appended after the newly
+# issued leaf so apiserver.crt and kubeadm.crt remain two-certificate fullchains.
+# The kinit principal defaults to the host principal; the admin cert uses its
+# kubeclusteradm user keytab instead.
 request() {
-  local label=$1 keytab=$2 keyfile=$3 dest_crt=$4 principal=$5 profile=$6 subject=$7 ca=$8 extra=${9:-} kinit_principal=${10:-"host/$HOSTNAME"}
+  local label=$1 keytab=$2 keyfile=$3 dest_crt=$4 principal=$5 profile=$6 subject=$7 ca=$8 extra=${9:-} kinit_principal=${10:-"host/$HOSTNAME"} chain_file=${11:-}
   log "=== $label: requesting certificate for $principal (profile $profile, CA $ca) ==="
   kinit -kt "$keytab" "$kinit_principal"
   local csr="/tmp/kube-cert-renew-$label.csr"
@@ -69,7 +73,12 @@ request() {
     -out "$csr"
   ipa cert-request --ca="$ca" --principal="$principal" \
     --profile-id="$profile" --certificate-out="/tmp/kube-cert-renew-$label.crt" "$csr"
+  if [[ -n "$chain_file" ]]; then
+    [[ -z "$(tail -c1 "/tmp/kube-cert-renew-$label.crt")" ]] || echo >> "/tmp/kube-cert-renew-$label.crt"
+    cat "$chain_file" >> "/tmp/kube-cert-renew-$label.crt"
+  fi
   mv "/tmp/kube-cert-renew-$label.crt" "$dest_crt"
+  chmod 0644 "$dest_crt"
   rm -f "$csr"
   log "=== $label: renewed, installed at $dest_crt ==="
 }
@@ -90,19 +99,46 @@ restart_pod() {
 }
 
 {% if kube_masters_group in group_names %}
+# refresh_external_kubeconfig — called only after an actual admin cert renewal.
+# It embeds the new fullchain and key, and uses system roots when the public TLS
+# endpoint is externally managed. No-op ticks never call this function.
+refresh_external_kubeconfig() {
+  [[ -n "$PUBLIC_HOSTNAME" ]] || return 0
+  local cert_b64 key_b64 ca_b64
+  cert_b64=$(base64 -w0 "$CRED_DIR/kubeadm.crt")
+  key_b64=$(base64 -w0 "$CRED_DIR/kubeadm.pem")
+  {
+    printf '%s\n' 'apiVersion: v1' 'kind: Config' 'clusters:' '- name: kubernetes' '  cluster:'
+    printf '    server: https://%s\n' "$PUBLIC_HOSTNAME"
+    if [[ "$EXTERNAL_TLS" != "true" ]]; then
+      ca_b64=$( { cat "$PKI_DIR/ca.crt" /etc/ipa/ca.crt; } | base64 -w0)
+      printf '    certificate-authority-data: %s\n' "$ca_b64"
+    fi
+    printf '%s\n' 'users:' '- name: kubernetes-admin' '  user:'
+    printf '    client-certificate-data: %s\n' "$cert_b64"
+    printf '    client-key-data: %s\n' "$key_b64"
+    printf '%s\n' 'contexts:' '- name: kubernetes-admin@kubernetes' '  context:' \
+      '    cluster: kubernetes' '    user: kubernetes-admin' \
+      'current-context: kubernetes-admin@kubernetes'
+  } > "$PUBLIC_KUBECONFIG"
+  chmod 600 "$PUBLIC_KUBECONFIG"
+  log "=== admin: refreshed $PUBLIC_KUBECONFIG ==="
+}
+
 # --- control-plane certs (master host keytab) ---
 CP_RENEWED=0
 if eligible "$PKI_DIR/apiserver.crt"; then
   request apiserver /etc/krb5.keytab "$PKI_DIR/apiserver.key" \
     "$PKI_DIR/apiserver.crt" "HTTP/$HOSTNAME" kubeAdministrators \
-    "/C=GB/O=$DOMAIN/CN=$HOSTNAME" kubernetes-ca \
-    "-addext subjectAltName=DNS:$HOSTNAME,DNS:kubernetes-svc.$DOMAIN,DNS:kubernetes-master.$DOMAIN,IP:$SERVICE_IP,IP:$MASTER_IP -addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=serverAuth"
+    "/C={{ kube_credential_country_name }}/O=$DOMAIN/CN=$HOSTNAME" kubernetes-ca \
+    "-addext subjectAltName=$API_SANS -addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=serverAuth" \
+    "host/$HOSTNAME" "$PKI_DIR/ca.crt"
   CP_RENEWED=1
 fi
 if eligible "$PKI_DIR/front-proxy-client.crt"; then
   request frontproxy /etc/krb5.keytab "$PKI_DIR/front-proxy-client.key" \
-    "$PKI_DIR/front-proxy-client.crt" "host/$HOSTNAME" kubeAdministrators \
-    "/C=GB/O=$DOMAIN/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
+    "$PKI_DIR/front-proxy-client.crt" "host/$HOSTNAME" kubeFrontProxy \
+    "/C={{ kube_credential_country_name }}/O=system:kube-front-proxy/CN=$HOSTNAME" {{ ipa_front_proxy_ca_name }} \
     "-addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=clientAuth"
   CP_RENEWED=1
 fi
@@ -114,12 +150,13 @@ fi
 if eligible "$PKI_DIR/controller-manager-client.crt"; then
   request controllermanager /etc/krb5.keytab "$PKI_DIR/controller-manager-client.key" \
     "$PKI_DIR/controller-manager-client.crt" "host/$HOSTNAME" kubeControllerManager \
-    "/C=GB/O=$DOMAIN/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
+    "/C={{ kube_credential_country_name }}/O=$DOMAIN/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
     "-addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=clientAuth"
   # controller-manager.conf embeds the client certificate as base64; re-embed the renewed cert.
   kubectl config set-credentials system:kube-controller-manager \
     --client-key="$PKI_DIR/controller-manager-client.key" \
     --client-certificate="$PKI_DIR/controller-manager-client.crt" \
+    --embed-certs=true \
     --kubeconfig=/etc/kubernetes/controller-manager.conf
   log "=== controllermanager: re-embedded renewed certificate into controller-manager.conf ==="
   restart_pod kube-controller-manager
@@ -127,12 +164,13 @@ fi
 if eligible "$PKI_DIR/scheduler-client.crt"; then
   request scheduler /etc/krb5.keytab "$PKI_DIR/scheduler-client.key" \
     "$PKI_DIR/scheduler-client.crt" "host/$HOSTNAME" kubeScheduler \
-    "/C=GB/O=$DOMAIN/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
+    "/C={{ kube_credential_country_name }}/O=$DOMAIN/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
     "-addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=clientAuth"
   # scheduler.conf embeds the client certificate as base64; re-embed the renewed cert.
   kubectl config set-credentials system:kube-scheduler \
     --client-key="$PKI_DIR/scheduler-client.key" \
     --client-certificate="$PKI_DIR/scheduler-client.crt" \
+    --embed-certs=true \
     --kubeconfig=/etc/kubernetes/scheduler.conf
   log "=== scheduler: re-embedded renewed certificate into scheduler.conf ==="
   restart_pod kube-scheduler
@@ -142,13 +180,19 @@ fi
 if eligible "$CRED_DIR/kubeadm.crt"; then
   request admin "$CRED_DIR/kubeclusteradm.keytab" "$CRED_DIR/kubeadm.pem" \
     "$CRED_DIR/kubeadm.crt" "kubeclusteradm" kubeAdministrators \
-    "/C=GB/O=clusterAdministrators/CN=kubeclusteradm" {{ ipa_kubeclusteradm_ca_name }} "" kubeclusteradm
-  # admin.conf embeds the client certificate as base64; re-embed the renewed cert.
+    "/C={{ kube_credential_country_name }}/O=clusterAdministrators/CN=kubeclusteradm" {{ ipa_kubeclusteradm_ca_name }} "" kubeclusteradm "$PKI_DIR/ca.crt.kubeclusteradm"
+  # admin.conf references the renewed fullchain path; remove any legacy embedded
+  # credentials so client-go cannot prefer stale data over the renewed files.
   kubectl config set-credentials kubernetes-admin \
     --client-key="$CRED_DIR/kubeadm.pem" \
     --client-certificate="$CRED_DIR/kubeadm.crt" \
     --kubeconfig=/etc/kubernetes/admin.conf
-  log "=== admin: re-embedded renewed certificate into /etc/kubernetes/admin.conf ==="
+  kubectl config unset kubernetes-admin.client-certificate-data \
+    --kubeconfig=/etc/kubernetes/admin.conf || true
+  kubectl config unset kubernetes-admin.client-key-data \
+    --kubeconfig=/etc/kubernetes/admin.conf || true
+  log "=== admin: re-pointed /etc/kubernetes/admin.conf at the renewed certificate ==="
+  refresh_external_kubeconfig
 fi
 
 # --- restart the kube-apiserver static pod so it loads any renewed control-plane cert ---
@@ -161,7 +205,7 @@ fi
 if eligible "$PKI_DIR/node-client.crt"; then
   request nodeclient /etc/krb5.keytab "$PKI_DIR/node-client.key" \
     "$PKI_DIR/node-client.crt" "host/$HOSTNAME" kubernetesNodes \
-    "/C=GB/O=system:nodes/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
+    "/C={{ kube_credential_country_name }}/O=system:nodes/CN=$HOSTNAME" {{ ipa_kubeclusteradm_ca_name }} \
     "-addext keyUsage=digitalSignature,keyEncipherment -addext extendedKeyUsage=clientAuth"
   # kubelet does not hot-reload its client certificate; restart it to pick up the new cert.
   systemctl restart kubelet

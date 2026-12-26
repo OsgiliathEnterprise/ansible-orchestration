@@ -16,7 +16,11 @@
 #   cert_swap_cert_path            certificate to judge (required)
 #   cert_swap_expected_issuer      substring the issuer DN must contain (required),
 #                                  e.g. "kubernetes-ca" (CA #1) or "kube-clusteradm-ca" (CA #2)
+#   cert_swap_expected_subject_cn  optional Common Name expected in the leaf's subject
+#                                  (RFC2253 CN=<value>, e.g. "front-proxy-client")
 #   cert_swap_ca_cert_path         optional CA certificate whose own validity is also gated
+#   cert_swap_required_sans        optional list of DNS names that must be present
+#                                  in the leaf's subjectAltName extension
 #   cert_swap_threshold_days       optional per-call threshold; defaults to
 #                                  kube_cert_renewal_threshold_days (single source)
 #   cert_swap_decision_fact        name of the boolean fact to set (required):
@@ -29,8 +33,17 @@
   ansible.builtin.shell: |
     set -euo pipefail
     CERT="{{ cert_swap_cert_path }}"
+    CERT_DIR="$(dirname "$CERT")"
     THRESH="{{ cert_swap_threshold_days | default(kube_cert_renewal_threshold_days) }}"
     EXPECTED="{{ cert_swap_expected_issuer }}"
+    if [ -d "$CERT_DIR" ] && [ ! -x "$CERT_DIR" ]; then
+      echo "ERROR: certificate directory $CERT_DIR is not searchable by $(id -un)" >&2
+      exit 1
+    fi
+    if [ -e "$CERT" ] && [ ! -r "$CERT" ]; then
+      echo "ERROR: certificate $CERT exists but is not readable by $(id -un)" >&2
+      exit 1
+    fi
     if [ ! -f "$CERT" ]; then
       echo "CERT-MISSING"
       exit 0
@@ -41,6 +54,20 @@
       *) echo "NOT-EXPECTED-CA"
          exit 0 ;;
     esac
+    {% if cert_swap_expected_subject_cn is defined %}
+    if ! openssl x509 -in "$CERT" -noout -subject -nameopt RFC2253 2>/dev/null | grep -Fq -- {{ ('CN=' ~ cert_swap_expected_subject_cn) | quote }}; then
+      echo "WRONG-SUBJECT-CN"
+      exit 0
+    fi
+    {% endif %}
+    {% for san in cert_swap_required_sans | default([]) %}
+    # A newly configured DNS identity must trigger re-issuance even when the
+    # existing leaf is otherwise valid.
+    if ! openssl x509 -in "$CERT" -noout -ext subjectAltName 2>/dev/null | grep -Fq -- {{ ('DNS:' ~ san) | quote }}; then
+      echo "MISSING-SAN"
+      exit 0
+    fi
+    {% endfor %}
     # Validity gate: the leaf must stay valid for more than the threshold days.
     if ! openssl x509 -in "$CERT" -noout -checkend $(( THRESH * 86400 )) >/dev/null 2>&1; then
       echo "NEAR-EXPIRY"
@@ -60,7 +87,7 @@
     executable: /bin/bash
   register: cert_swap_decision_result
   changed_when: false
-  # Read-only certificate inspection.
+  # Read-only inspection of public 0644 certificates; runs unprivileged.
 
 - name: Cert-swap-decision | register decision fact {{ cert_swap_decision_fact }}
   ansible.builtin.set_fact:

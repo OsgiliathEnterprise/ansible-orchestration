@@ -33,7 +33,7 @@ For every DNS name in `kube_alt_names`, the role SHALL ensure FreeIPA service pr
 - **THEN** `HTTP/<name>` service principals exist in FreeIPA managed by the master and `apiserver.crt` carries each `DNS:<name>` SAN
 
 ### Requirement: kubeadm-config ConfigMap stays synchronized with swapped PKI flags
-After control-plane stabilization, the master SHALL reconcile `ClusterConfiguration` in ConfigMap `kube-system/kubeadm-config` so `apiServer.extraArgs` and `controllerManager.extraArgs` match the post-swap static-pod flags (`client-ca-file`, `root-ca-file`, `requestheader-allowed-names`, and emptied `cluster-signing-*-file`).
+After control-plane stabilization, the master SHALL reconcile `ClusterConfiguration` in ConfigMap `kube-system/kubeadm-config` so `apiServer.extraArgs` and `controllerManager.extraArgs` match the post-swap static-pod flags (`client-ca-file`, `root-ca-file`, `requestheader-allowed-names`, and emptied `cluster-signing-*-file`), using map form for kubeadm v1beta3 and list form for v1beta4.
 
 #### Scenario: kubeadm-config matches on-disk static pod manifests
 - **WHEN** the PKI swap completes on the master

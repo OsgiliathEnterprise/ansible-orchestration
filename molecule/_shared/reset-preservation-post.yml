@@ -39,18 +39,20 @@
     set -euo pipefail
     f="$(mktemp --suffix=.crt)"
     trap 'rm -f "$f"' EXIT
-    for ca in kubernetes-ca kubeclusteradm; do
+    for ca in kubernetes-ca kubeclusteradm kubernetes-front-proxy-ca; do
       ipa ca-show "$ca" --certificate-out="$f" >/dev/null
       fingerprint="$(openssl x509 -in "$f" -noout -fingerprint -sha256)"
       printf 'ca=%s %s\n' "$ca" "$fingerprint"
     done
-    for profile in kubeAdministrators kubernetesNodes kubeControllerManager kubeScheduler; do
+    for profile in kubeAdministrators kubernetesNodes kubeControllerManager kubeScheduler kubeFrontProxy; do
       ipa certprofile-show "$profile" | sed -n 's/^[[:space:]]*Profile ID:[[:space:]]*/profile=/p'
     done
     echo "acl=kubeclusteradm"
     ipa caacl-show kubeclusteradm-acl --all
     echo "acl=kubernetes-ca"
     ipa caacl-show kubernetes-ca-acl --all
+    echo "acl=kubernetes-front-proxy-ca"
+    ipa caacl-show kubernetes-front-proxy-ca-acl --all
     ipa certprofile-show --out "$f" kubeScheduler >/dev/null
     grep '^policyset\.serverCertSet\.1\.default\.params\.name=' "$f" | sed 's/^/profile-subject=/' || true
   register: reset_preservation_ipa_after

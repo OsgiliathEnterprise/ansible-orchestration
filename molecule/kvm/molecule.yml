@@ -79,7 +79,9 @@ provisioner:
       group_vars: ../_shared/group_vars
   env:
     ANSIBLE_COLLECTIONS_PATH: "${MOLECULE_PROJECT_DIRECTORY}/../community-collections:${HOME}/.ansible/collections:/usr/share/ansible/collections"
-    ANSIBLE_VERBOSITY: 2
+    # Keep default verbosity on CI: -vv dumps full k8s_info JSON payloads on every
+    # poll/collector task and exceeds Travis CI's 4 MB log limit.
+    ANSIBLE_VERBOSITY: 0
   config_options:
     defaults:
       remote_tmp: /tmp

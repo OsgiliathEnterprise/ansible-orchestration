@@ -105,13 +105,13 @@
   when: _cleanup_frontproxy_cert_stat.stat.exists
   become: true
 
-- name: "Delete-ipa-cleanup | Revoke front-proxy certificate from the kubeclusteradm CA (CA #2) using serial number"
-  # The front-proxy client cert is re-registered under CA #2 (kubeclusteradm), so
-  # the revocation targets CA #2. `failed_when: false` — the cert may not exist.
-  # Delegated to idm (principals-in-place 4.2) — idm-side admin call.
+- name: "Delete-ipa-cleanup | Revoke front-proxy certificate from the front-proxy CA (CA #3) using serial number"
+  # The front-proxy client cert is issued by the dedicated CA #3, so revocation
+  # targets that CA. `failed_when: false` — the cert may not exist or may already
+  # be revoked. Delegated to idm (principals-in-place 4.2) — idm-side admin call.
   freeipa.ansible_freeipa.ipacert:
     ipaadmin_password: "{{ company_realm_password }}"
-    ca: "{{ ipa_kubeclusteradm_ca_name }}"
+    ca: "{{ ipa_front_proxy_ca_name }}"
     serial_number: "{{ '%X' | format(_cleanup_frontproxy_cert_info.serial_number) }}"
     state: revoked
     reason: 4

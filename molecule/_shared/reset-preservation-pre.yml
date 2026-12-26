@@ -93,13 +93,16 @@
     set -euo pipefail
     f="$(mktemp --suffix=.crt)"
     trap 'rm -f "$f"' EXIT
-    for ca in kubernetes-ca kubeclusteradm; do
-      ipa ca-show "$ca" --certificate-out="$f" >/dev/null
-      fingerprint="$(openssl x509 -in "$f" -noout -fingerprint -sha256)"
-      printf 'ca=%s %s\n' "$ca" "$fingerprint"
+    for ca in kubernetes-ca kubeclusteradm kubernetes-front-proxy-ca; do
+      if ipa ca-show "$ca" --certificate-out="$f" >/dev/null 2>&1; then
+        fingerprint="$(openssl x509 -in "$f" -noout -fingerprint -sha256)"
+        printf 'ca=%s %s\n' "$ca" "$fingerprint"
+      fi
     done
-    for profile in kubeAdministrators kubernetesNodes kubeControllerManager kubeScheduler; do
-      ipa certprofile-show "$profile" | sed -n 's/^[[:space:]]*Profile ID:[[:space:]]*/profile=/p'
+    for profile in kubeAdministrators kubernetesNodes kubeControllerManager kubeScheduler kubeFrontProxy; do
+      if ipa certprofile-show "$profile" >/dev/null 2>&1; then
+        ipa certprofile-show "$profile" | sed -n 's/^[[:space:]]*Profile ID:[[:space:]]*/profile=/p'
+      fi
     done
   register: reset_preservation_ipa_before
   delegate_to: "{{ groups['ipaservers'] | first }}"
@@ -146,6 +149,7 @@
     ipa certprofile-mod kubeScheduler --file "$f" --desc "Kubernetes scheduler client certificate" --store TRUE
     ipa caacl-remove-profile kubeclusteradm-acl --certprofile kubeScheduler || true
     ipa caacl-remove-host kubernetes-ca-acl --hosts=master.osgiliath.test || true
+    ipa caacl-remove-host kubernetes-front-proxy-ca-acl --hosts=master.osgiliath.test || true
   delegate_to: "{{ groups['ipaservers'] | first }}"
   environment:
     KRB5CCNAME: /run/krb5cc/admin.reset_preservation.ccache

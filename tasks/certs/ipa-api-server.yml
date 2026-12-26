@@ -1,4 +1,37 @@
 ---
+# Inspect the existing PEM before any issuance. A valid single-leaf file is
+# upgraded in place below; a two-certificate fullchain is left untouched.
+- name: Ipa-api-server | stat existing apiserver certificate
+  ansible.builtin.stat:
+    path: "{{ kubernetes_certificates_path }}apiserver.crt"
+  register: apiserver_cert_stat
+  become: true
+
+- name: Ipa-api-server | read existing apiserver certificate
+  ansible.builtin.slurp:
+    src: "{{ kubernetes_certificates_path }}apiserver.crt"
+  when: apiserver_cert_stat.stat.exists
+  register: apiserver_current_cert
+  become: true
+
+- name: Ipa-api-server | read kubernetes-ca certificate for fullchain assembly
+  ansible.builtin.slurp:
+    src: "{{ kubernetes_certificates_path }}ca.crt.new"
+  register: apiserver_ca_cert
+  become: true
+
+- name: Ipa-api-server | count certificates in the existing apiserver PEM
+  ansible.builtin.set_fact:
+    apiserver_current_cert_count: >-
+      {{ apiserver_current_cert.content | default('') | b64decode
+         | regex_findall('-----BEGIN CERTIFICATE-----') | length }}
+
+- name: Ipa-api-server | decide whether an existing leaf needs chain upgrade
+  ansible.builtin.set_fact:
+    apiserver_chain_upgrade_needed: >-
+      {{ apiserver_cert_stat.stat.exists and apiserver_current_cert_count == 1
+         and not (apiserver_swap_needed | bool) }}
+
 - name: Ipa-api-server | configure http service
   freeipa.ansible_freeipa.ipaservice:
     ipaadmin_password: "{{ company_realm_password }}"
@@ -42,10 +75,7 @@
     force: True
   delegate_to: "{{ groups[idm_group] | first }}"
   no_log: "{{ secure_logs }}"
-  loop:
-   - "HTTP/kubernetes-svc.{{ company_domain }}"
-   - "HTTP/kubernetes-master.{{ company_domain }}"
-  changed_when: false
+  loop: "{{ kube_api_server_alias_http_services }}"
 
 - name: Ipa-api-server | create apiserver certs
   community.crypto.openssl_privatekey:
@@ -61,7 +91,7 @@
     organization_name: "{{ company_domain }}"
     email_address: "{{ kube_credential_email_address }}"
     common_name: "{{ orchestration_host_hostname }}"
-    subject_alt_name: "{{ ['DNS:' + (orchestration_host_hostname), 'DNS:kubernetes-svc.' + company_domain, 'DNS:kubernetes-master.' + company_domain, 'IP:' + ((kube_service_cidr | default('10.96.0.0/12')) | ansible.utils.next_nth_usable(1)), 'IP:' + (orchestration_master_ip)] + (kube_alt_names | default([]) | map('regex_replace', '^', 'DNS:') | unique) }}"
+    subject_alt_name: "{{ kube_api_server_sans }}"
     key_usage:
       - digitalSignature
       - keyEncipherment
@@ -78,12 +108,12 @@
 # (kubernetes-ca-acl, usercat=all, created in ipa-ca-ensure.yml) authorizes the
 # authenticated host principal to request the HTTP/<master> certificate;
 # verified by spike before this conversion.
-- name: Ipa-api-server | request apiserver certificate from IPA
+- name: Ipa-api-server | request apiserver leaf certificate from IPA
   freeipa.ansible_freeipa.ipacert:
-    ca: kubernetes-ca
+    ca: "{{ ipa_kubernetes_ca_name }}"
     principal: "HTTP/{{ orchestration_host_hostname }}"
     csr_file: "{{ kubernetes_certificates_path }}apiserver.csr"
-    certificate_out: "{{ kubernetes_certificates_path }}apiserver.crt"
+    certificate_out: "{{ kubernetes_certificates_path }}apiserver.leaf.crt"
     profile_id: kubeAdministrators
     state: requested
   when: apiserver_swap_needed | bool
@@ -91,3 +121,39 @@
   become: true
   environment:
     KRB5CCNAME: "{{ kube_cert_enroll_ccache }}"
+
+# Upgrade a valid legacy leaf without touching its private key or requesting a
+# new certificate. The leaf remains first so existing x509 inspections continue
+# to operate on the leaf.
+- name: Ipa-api-server | upgrade existing single-leaf apiserver certificate in place
+  ansible.builtin.copy:
+    content: "{{ ([apiserver_current_cert.content | b64decode, apiserver_ca_cert.content | b64decode] | map('trim') | join('\n')) ~ '\n' }}"
+    dest: "{{ kubernetes_certificates_path }}apiserver.crt"
+    owner: root
+    group: root
+    mode: '0644'
+  when: apiserver_chain_upgrade_needed | bool
+  become: true
+
+- name: Ipa-api-server | read newly issued apiserver leaf for fullchain assembly
+  ansible.builtin.slurp:
+    src: "{{ kubernetes_certificates_path }}apiserver.leaf.crt"
+  when: apiserver_swap_needed | bool
+  register: apiserver_leaf_cert
+  become: true
+
+- name: Ipa-api-server | install apiserver leaf plus kubernetes-ca fullchain
+  ansible.builtin.copy:
+    content: "{{ ([apiserver_leaf_cert.content | b64decode, apiserver_ca_cert.content | b64decode] | map('trim') | join('\n')) ~ '\n' }}"
+    dest: "{{ kubernetes_certificates_path }}apiserver.crt"
+    owner: root
+    group: root
+    mode: '0644'
+  when: apiserver_swap_needed | bool
+  become: true
+
+- name: Ipa-api-server | remove staged apiserver leaf certificate
+  ansible.builtin.file:
+    path: "{{ kubernetes_certificates_path }}apiserver.leaf.crt"
+    state: absent
+  become: true

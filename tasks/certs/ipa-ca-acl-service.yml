@@ -1,0 +1,28 @@
+---
+# Ensure a service principal is a member of a CA ACL, idempotently (check-then-add).
+#
+# Include with vars:
+#   ipa_ca_acl_name:   CA ACL name.
+#   ipa_ca_acl_service: service principal (for example HTTPS/platform.example.net).
+#   ipa_ca_acl_ccache: scratch ticket used by the delegated idm session.
+#
+# `ipa caacl-add-service` is not idempotent, so membership is checked read-only
+# first. The caller must provide the scratch ticket through the shared ticket
+# include; no ambient Kerberos cache is used.
+
+- name: "Ipa-ca-acl-service | ensure service membership in acl {{ ipa_ca_acl_name }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    if ipa caacl-show {{ ipa_ca_acl_name }} --all | grep -qE "^ *Services:.*{{ ipa_ca_acl_service | regex_escape }}([, @]|$)"; then
+      echo "ACL-SERVICE-GRANT-PRESENT"
+    else
+      ipa caacl-add-service {{ ipa_ca_acl_name }} --services={{ ipa_ca_acl_service }}
+      echo "ACL-SERVICE-GRANT-ADDED"
+    fi
+  delegate_to: "{{ groups[idm_group] | first }}"
+  become: true
+  no_log: "{{ secure_logs }}"
+  register: ipa_ca_acl_service_result
+  changed_when: "'ACL-SERVICE-GRANT-ADDED' in ipa_ca_acl_service_result.stdout"
+  environment:
+    KRB5CCNAME: "{{ ipa_ca_acl_ccache }}"

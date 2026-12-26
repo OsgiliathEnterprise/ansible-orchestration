@@ -31,6 +31,19 @@ def _worker_hosts():
     )
 
 
+def _expected_public_hostname():
+    """Read kube_public_hostname from the active Molecule scenario converge.yml when available."""
+    scenario_dir = os.environ.get("MOLECULE_SCENARIO_DIRECTORY", "")
+    converge_file = os.path.join(scenario_dir, "converge.yml")
+    if os.path.isfile(converge_file):
+        with open(converge_file, encoding="utf-8") as fh:
+            match = re.search(r"^\s*kube_public_hostname:\s*(\S+)", fh.read(), re.M)
+        if match:
+            return match.group(1).strip("'\"")
+        return ""
+    return None
+
+
 def test_kubernetes_ca_exists(host):
     with host.sudo():
         cmd = host.run(
@@ -56,6 +69,47 @@ def test_ca_acl_linked_to_kubernetes_ca(host):
             "ipa caacl-show kubernetes-ca-acl | grep -ic 'kubernetes-ca'"
         )
     assert int(cmd.stdout) > 0
+
+
+def test_front_proxy_ca_profile_and_restricted_acl(host):
+    """CA #3 is dedicated to the static front-proxy identity, not wildcard clients."""
+    with host.sudo():
+        host.run("echo '123ADMin' | kinit admin > /dev/null 2>&1")
+        ca = host.run("ipa ca-show kubernetes-front-proxy-ca")
+        profile = host.run("ipa certprofile-show kubeFrontProxy")
+        acl = host.run("ipa caacl-show kubernetes-front-proxy-ca-acl --all")
+        hostname = host.run("hostname -f").stdout.strip()
+        profile_tmp = host.run("mktemp --suffix=.cfg")
+        assert profile_tmp.rc == 0, f"could not create profile export path: {profile_tmp.stderr}"
+        profile_path = profile_tmp.stdout.strip()
+        try:
+            exported = host.run(
+                f"ipa certprofile-show --out {profile_path} kubeFrontProxy >/dev/null"
+            )
+            profile_config = host.run(f"cat {profile_path}")
+        finally:
+            host.run(f"rm -f {profile_path}")
+    assert ca.rc == 0, f"front-proxy CA is missing: {ca.stderr}"
+    assert "kubernetes-front-proxy-ca" in ca.stdout
+    assert profile.rc == 0, f"kubeFrontProxy profile is missing: {profile.stderr}"
+    assert exported.rc == 0, f"could not export kubeFrontProxy: {exported.stderr}"
+    assert (
+        "policyset.serverCertSet.1.default.params.name=CN=front-proxy-client, "
+        "O=system:kube-front-proxy" in profile_config.stdout
+    ), f"kubeFrontProxy has the wrong subject template: {profile_config.stdout}"
+    assert acl.rc == 0, f"front-proxy CA ACL is missing: {acl.stderr}"
+    acl_lower = acl.stdout.lower()
+    assert "user category: all" not in acl_lower
+    assert "service category: all" not in acl_lower
+    assert "host category: all" not in acl_lower
+    assert "kubefrontproxy" in acl_lower
+    assert "caipaservicecert" in acl_lower
+    assert hostname in acl.stdout, "the master host must have an explicit front-proxy CA grant"
+    for worker in _worker_hosts():
+        assert worker not in acl.stdout, f"worker {worker} must not receive front-proxy CA access"
+    public_hostname = _expected_public_hostname()
+    if public_hostname:
+        assert f"HTTPS/{public_hostname}" in acl.stdout
 
 
 def test_api_server_port_is_opened(host):
@@ -298,6 +352,18 @@ def test_admin_cert_issuer_is_kubeclusteradm_ca(host):
     assert int(cmd.stdout) > 0
 
 
+def test_admin_cert_fullchain_chains_to_ipa_root(host):
+    """The admin PEM contains leaf + CA #2 and validates through the IPA root."""
+    with host.sudo():
+        count = host.run("grep -c 'BEGIN CERTIFICATE' /home/kubecreds/kubeadm.crt")
+        verified = host.run(
+            "openssl verify -CAfile /etc/ipa/ca.crt "
+            "-untrusted /etc/kubernetes/pki/ca.crt.kubeclusteradm /home/kubecreds/kubeadm.crt"
+        )
+    assert int(count.stdout.strip()) == 2, "kubeadm.crt must contain exactly two certificates"
+    assert verified.rc == 0, f"admin fullchain does not validate: {verified.stderr}"
+
+
 def test_admin_cert_signed_by_kubeclusteradm_ca(host):
     with host.sudo():
         cmd = host.run(
@@ -373,6 +439,38 @@ def test_control_plane_kubeconfigs_are_private(host):
             assert readable.rc == 1, f"{path} is readable by an unprivileged user"
 
 
+def test_external_consumer_kubeconfig(host):
+    """When the public endpoint is enabled, its portable kubeconfig is private and complete."""
+    expected_host = _expected_public_hostname()
+    target_host = expected_host or "platform.osgiliath.test"
+    path = f"/home/kubecreds/{target_host}.kubeconfig"
+    with host.sudo():
+        cfg = host.file(path)
+        exists = cfg.exists
+        if expected_host == "":
+            assert not exists, f"{path} must not be created when kube_public_hostname is disabled"
+            return
+        if expected_host is None and not exists:
+            return
+        assert exists, f"expected portable consumer kubeconfig {path} was not generated"
+        assert cfg.mode == 0o600, f"{path} must have mode 0600, got {cfg.mode:o}"
+        content = cfg.content.decode()
+        admin = host.file("/etc/kubernetes/admin.conf").content.decode()
+    assert f"server: https://{target_host}" in content
+    cert_match = re.search(r"client-certificate-data:\s*(\S+)", content)
+    key_match = re.search(r"client-key-data:\s*(\S+)", content)
+    assert cert_match and key_match, "consumer kubeconfig must embed admin credentials"
+    cert_pem = base64.b64decode(cert_match.group(1)).decode()
+    key_pem = base64.b64decode(key_match.group(1)).decode()
+    assert cert_pem.count("BEGIN CERTIFICATE") == 2
+    assert "PRIVATE KEY" in key_pem
+    ca_match = re.search(r"certificate-authority-data:\s*(\S+)", content)
+    if ca_match:
+        ca_pem = base64.b64decode(ca_match.group(1)).decode()
+        assert ca_pem.count("BEGIN CERTIFICATE") >= 2
+    assert "server: https://master.osgiliath.test:6443" in admin
+
+
 def test_kubectl_get_nodes_with_ipa_credentials(host):
     with host.sudo():
         cmd = host.run("kubectl get nodes --no-headers | wc -l")
@@ -439,6 +537,8 @@ def test_kubeadm_self_signed_ca_retired_from_master(host):
     prefix-based rather than pinned to a fixed name."""
     assert not host.file("/etc/kubernetes/pki/ca.crt.kubeadm").exists
     assert not host.file("/etc/kubernetes/pki/ca.key").exists
+    assert not host.file("/etc/kubernetes/pki/front-proxy-ca.key").exists
+    assert not host.file("/etc/kubernetes/pki/apiserver.leaf.crt").exists
     with host.sudo():
         anchor = host.run("ls -A /tmp | grep '^kube-api-gate-anchor-' || true")
     assert anchor.stdout.strip() == "", (
@@ -470,6 +570,73 @@ def test_kcm_cluster_signing_flags_emptied(host):
     assert int(key_flag.stdout) >= 1, "--cluster-signing-key-file= flag missing"
 
 
+def test_kubeadm_config_matches_static_pod_pki_flags(host):
+    """Both kubeadm extraArgs representations must reflect the swapped static pods."""
+    script = r'''
+import json
+import subprocess
+import yaml
+
+
+def load_yaml(path):
+    with open(path) as stream:
+        return yaml.safe_load(stream)
+
+
+def extra_args_map(extra_args):
+    if isinstance(extra_args, dict):
+        return extra_args
+    return {entry["name"]: entry.get("value", "") for entry in extra_args or []}
+
+
+def manifest_flags(path):
+    manifest = load_yaml(path)
+    command = manifest["spec"]["containers"][0]["command"]
+    return {
+        argument[2:].split("=", 1)[0]: argument.split("=", 1)[1]
+        for argument in command
+        if argument.startswith("--") and "=" in argument
+    }
+
+
+configmap = json.loads(subprocess.check_output([
+    "kubectl", "get", "configmap", "kubeadm-config",
+    "-n", "kube-system", "-o", "json",
+]))
+cluster = yaml.safe_load(configmap["data"]["ClusterConfiguration"])
+expected_extra_args_type = (
+    list if cluster.get("apiVersion") == "kubeadm.k8s.io/v1beta4" else dict
+)
+for component in ("apiServer", "controllerManager"):
+    extra_args = cluster.get(component, {}).get("extraArgs", {})
+    assert isinstance(extra_args, expected_extra_args_type), (
+        f"{component}.extraArgs has the wrong shape for {cluster.get('apiVersion')}: "
+        f"expected {expected_extra_args_type.__name__}, got {type(extra_args).__name__}"
+    )
+api_manifest = manifest_flags("/etc/kubernetes/manifests/kube-apiserver.yaml")
+cm_manifest = manifest_flags("/etc/kubernetes/manifests/kube-controller-manager.yaml")
+api_config = extra_args_map(cluster.get("apiServer", {}).get("extraArgs", {}))
+cm_config = extra_args_map(cluster.get("controllerManager", {}).get("extraArgs", {}))
+for component, configured, manifest, flags in (
+    ("apiServer", api_config, api_manifest,
+     ("client-ca-file", "requestheader-client-ca-file", "requestheader-allowed-names")),
+    ("controllerManager", cm_config, cm_manifest,
+     ("root-ca-file", "client-ca-file", "cluster-signing-cert-file", "cluster-signing-key-file")),
+):
+    for flag in flags:
+        assert flag in manifest, f"{component} static pod is missing --{flag}"
+        assert configured.get(flag) == manifest[flag], (
+            f"{component} ConfigMap --{flag}={configured.get(flag)!r} "
+            f"does not match static pod --{flag}={manifest[flag]!r}"
+        )
+print("kubeadm-config PKI flags match static pods")
+'''
+    with host.sudo():
+        encoded_script = base64.b64encode(script.encode()).decode()
+        cmd = host.run(f"echo {encoded_script} | base64 -d | python3")
+    assert cmd.rc == 0, f"kubeadm-config/static-pod drift: {cmd.stdout}\n{cmd.stderr}"
+
+
 def test_apiserver_crt_signed_by_kubernetes_ca(host):
     with host.sudo():
         cmd = host.run(
@@ -477,6 +644,38 @@ def test_apiserver_crt_signed_by_kubernetes_ca(host):
             "grep -ic 'kubernetes-ca'"
         )
     assert int(cmd.stdout) > 0
+
+
+def test_apiserver_cert_contains_required_dns_sans(host):
+    """The serving leaf carries every DNS identity required by the role."""
+    with host.sudo():
+        hostname = host.run("hostname -f").stdout.strip()
+        cmd = host.run(
+            "openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -ext subjectAltName"
+        )
+    expected = {
+        f"DNS:{hostname}",
+        "DNS:kubernetes-svc.osgiliath.test",
+        "DNS:kubernetes-master.osgiliath.test",
+    }
+    public_hostname = _expected_public_hostname()
+    if public_hostname:
+        expected.add(f"DNS:{public_hostname}")
+    missing = sorted(name for name in expected if name not in cmd.stdout)
+    assert not missing, f"apiserver.crt is missing required SANs: {missing}"
+
+
+def test_apiserver_fullchain_validates_against_ipa_root(host):
+    """The API presents leaf + intermediate and validates with only the IPA root."""
+    with host.sudo():
+        count = host.run("grep -c 'BEGIN CERTIFICATE' /etc/kubernetes/pki/apiserver.crt")
+        handshake = host.run(
+            "timeout 15 openssl s_client -connect master.osgiliath.test:6443 "
+            "-CAfile /etc/ipa/ca.crt -verify_return_error -verify_hostname "
+            "master.osgiliath.test -brief </dev/null"
+        )
+    assert int(count.stdout.strip()) == 2, "apiserver.crt must contain exactly two certificates"
+    assert handshake.rc == 0, f"API TLS chain did not validate against /etc/ipa/ca.crt: {handshake.stderr}"
 
 
 def test_apiserver_kubelet_client_crt_signed_by_kubeclusteradm_ca(host):
@@ -489,14 +688,22 @@ def test_apiserver_kubelet_client_crt_signed_by_kubeclusteradm_ca(host):
     assert int(cmd.stdout) > 0
 
 
-def test_front_proxy_client_crt_signed_by_kubeclusteradm_ca(host):
-    """Client cert: signed by the client CA (CA #2), not the serving CA."""
+def test_front_proxy_client_crt_signed_by_front_proxy_ca(host):
+    """The authenticating proxy identity is isolated on dedicated CA #3."""
     with host.sudo():
-        cmd = host.run(
-            "openssl x509 -in /etc/kubernetes/pki/front-proxy-client.crt -noout -issuer | "
-            "grep -ic 'kubeclusteradm'"
+        issuer = host.run(
+            "openssl x509 -in /etc/kubernetes/pki/front-proxy-client.crt -noout -issuer"
         )
-    assert int(cmd.stdout) > 0
+        subject = host.run(
+            "openssl x509 -in /etc/kubernetes/pki/front-proxy-client.crt -noout -subject -nameopt RFC2253"
+        )
+        verified = host.run(
+            "openssl verify -CAfile /etc/kubernetes/pki/front-proxy-ca.crt "
+            "/etc/kubernetes/pki/front-proxy-client.crt"
+        )
+    assert "kubernetes-front-proxy-ca" in issuer.stdout
+    assert "CN=front-proxy-client" in subject.stdout
+    assert verified.rc == 0, f"front-proxy certificate does not validate against CA #3: {verified.stderr}"
 
 
 def test_cm_scheduler_cert_signed_by_kubeclusteradm_ca(host):
@@ -654,15 +861,91 @@ def test_cert_renewal_noop_tick_does_not_churn(host):
     """A tick with nothing eligible must not rewrite certs or restart services (no-churn)."""
     serial_cmd = "openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -serial"
     enter_cmd = "systemctl show kubelet -p ActiveEnterTimestamp"
+    external_cmd = "sha256sum /home/kubecreds/platform.osgiliath.test.kubeconfig 2>/dev/null || true"
     with host.sudo():
         serial_before = host.run(serial_cmd).stdout
         enter_before = host.run(enter_cmd).stdout
+        external_before = host.run(external_cmd).stdout
         cmd = host.run("RENEW_THRESHOLD_DAYS=1 /usr/local/sbin/kube-cert-renew.sh")
         assert cmd.rc == 0, f"renewal script failed: {cmd.stderr}"
         serial_after = host.run(serial_cmd).stdout
         enter_after = host.run(enter_cmd).stdout
+        external_after = host.run(external_cmd).stdout
     assert serial_before == serial_after, "no-op tick must not rewrite the apiserver cert"
     assert enter_before == enter_after, "no-op tick must not restart services"
+    assert external_before == external_after, "no-op tick must not rewrite the external kubeconfig"
+
+
+def test_forced_cert_renewal_preserves_fullchains_and_sans(host):
+    """Forced eligibility must not regress fullchain PEMs or drop configured SANs."""
+    import time
+
+    with host.sudo():
+        cmd = host.run("RENEW_THRESHOLD_DAYS=100000 /usr/local/sbin/kube-cert-renew.sh")
+        assert cmd.rc == 0, f"forced renewal failed: {cmd.stderr}"
+        api_count = host.run("grep -c 'BEGIN CERTIFICATE' /etc/kubernetes/pki/apiserver.crt").stdout
+        admin_count = host.run("grep -c 'BEGIN CERTIFICATE' /home/kubecreds/kubeadm.crt").stdout
+        sans = host.run(
+            "openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -ext subjectAltName"
+        ).stdout
+        front_issuer = host.run(
+            "openssl x509 -in /etc/kubernetes/pki/front-proxy-client.crt -noout -issuer"
+        ).stdout
+        cm_embedded = host.run(
+            "grep -c 'client-certificate-data:' /etc/kubernetes/controller-manager.conf"
+        ).stdout
+        scheduler_embedded = host.run(
+            "grep -c 'client-certificate-data:' /etc/kubernetes/scheduler.conf"
+        ).stdout
+        admin_reference = host.run(
+            "grep -c 'client-certificate: /home/kubecreds/kubeadm.crt' /etc/kubernetes/admin.conf"
+        ).stdout
+        admin_embedded = host.run(
+            "grep -c 'client-certificate-data:' /etc/kubernetes/admin.conf || true"
+        ).stdout
+    assert int(api_count.strip()) == 2, "renewal must preserve the apiserver fullchain"
+    assert int(admin_count.strip()) == 2, "renewal must preserve the admin fullchain"
+    assert "DNS:kubernetes-svc.osgiliath.test" in sans
+    assert "kubernetes-front-proxy-ca" in front_issuer
+    assert int(cm_embedded.strip()) >= 1, "renewal must keep controller-manager credentials embedded"
+    assert int(scheduler_embedded.strip()) >= 1, "renewal must keep scheduler credentials embedded"
+    assert int(admin_reference.strip()) == 1, "admin.conf must reference the renewed fullchain"
+    assert int(admin_embedded.strip()) == 0, "admin.conf must not retain stale embedded credentials"
+    expected_host = _expected_public_hostname()
+    target_host = expected_host or "platform.osgiliath.test"
+    ext_path = f"/home/kubecreds/{target_host}.kubeconfig"
+    with host.sudo():
+        ext_exists = host.file(ext_path).exists
+    if expected_host:
+        assert ext_exists, f"expected {ext_path} to exist during forced renewal"
+    if ext_exists:
+        assert f"DNS:{target_host}" in sans
+        with host.sudo():
+            external = host.file(ext_path).content.decode()
+            admin_fullchain_b64 = base64.b64encode(
+                host.file("/home/kubecreds/kubeadm.crt").content
+            ).decode()
+            ca_bundle_b64 = base64.b64encode(
+                b"".join((
+                    host.file("/etc/kubernetes/pki/ca.crt").content,
+                    host.file("/etc/ipa/ca.crt").content,
+                ))
+            ).decode()
+        cert_match = re.search(r"client-certificate-data:\s*(\S+)", external)
+        ca_match = re.search(r"certificate-authority-data:\s*(\S+)", external)
+        assert cert_match and cert_match.group(1) == admin_fullchain_b64, (
+            "external kubeconfig must embed the renewed admin fullchain"
+        )
+        assert ca_match and ca_match.group(1) == ca_bundle_b64, (
+            "external kubeconfig and renewal script must use the same raw CA bundle"
+        )
+    with host.sudo():
+        for _ in range(24):
+            ready = host.run("kubectl get nodes --no-headers")
+            if ready.rc == 0:
+                break
+            time.sleep(5)
+    assert ready.rc == 0, f"API did not recover after forced renewal: {ready.stderr}"
 
 
 def test_pv_has_nfs_volume_source(host):

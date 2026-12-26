@@ -51,6 +51,7 @@
     - host_master.controller_manager.ccache
     - admin.ca_fetch.ccache
     - admin.ipa_cleanup.ccache
+    - admin.ca_cleanup.ccache
 
 - name: Requirements | import swap role
   ansible.builtin.import_role:
