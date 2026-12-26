@@ -78,6 +78,7 @@ request() {
     cat "$chain_file" >> "/tmp/kube-cert-renew-$label.crt"
   fi
   mv "/tmp/kube-cert-renew-$label.crt" "$dest_crt"
+  chmod 0644 "$dest_crt"
   rm -f "$csr"
   log "=== $label: renewed, installed at $dest_crt ==="
 }

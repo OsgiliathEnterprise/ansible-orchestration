@@ -138,6 +138,10 @@ calico_recovery_rollout_delay: 10
 # deleting only the stuck pods re-wedges the recreated pod against the same starved typha.
 # Set to false to restore the pod-deletion-only escalation.
 calico_recovery_restart_typha: true
+# Emit raw k8s_info Pod/Node/DaemonSet/Event JSON during calico-ca-recovery failure
+# evidence collection (sets no_log: false). Disabled by default (and on kvm CI to stay
+# under Travis CI's 4 MB log limit); enabled on local parallels scenarios for debugging.
+calico_recovery_verbose_logs: false
 kubernetes_ignore_preflight_errors: "Firewalld,SystemVerification,UnableRemovePodCIDR"
 vault_kube_admin_password: "KubeClusterAdm2026"
 orchestration_kube_port: 6443

@@ -17,6 +17,7 @@
     idm_preferred_nic: "enp0s5"
     master_preferred_nic: "enp0s5"
     reset_kube: False
+    calico_recovery_verbose_logs: true
     nfs_mountpoints:
       - host: idm.osgiliath.test
         mountpoints:

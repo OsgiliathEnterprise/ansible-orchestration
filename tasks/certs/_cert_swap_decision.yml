@@ -33,8 +33,17 @@
   ansible.builtin.shell: |
     set -euo pipefail
     CERT="{{ cert_swap_cert_path }}"
+    CERT_DIR="$(dirname "$CERT")"
     THRESH="{{ cert_swap_threshold_days | default(kube_cert_renewal_threshold_days) }}"
     EXPECTED="{{ cert_swap_expected_issuer }}"
+    if [ -d "$CERT_DIR" ] && [ ! -x "$CERT_DIR" ]; then
+      echo "ERROR: certificate directory $CERT_DIR is not searchable by $(id -un)" >&2
+      exit 1
+    fi
+    if [ -e "$CERT" ] && [ ! -r "$CERT" ]; then
+      echo "ERROR: certificate $CERT exists but is not readable by $(id -un)" >&2
+      exit 1
+    fi
     if [ ! -f "$CERT" ]; then
       echo "CERT-MISSING"
       exit 0
@@ -78,8 +87,7 @@
     executable: /bin/bash
   register: cert_swap_decision_result
   changed_when: false
-  become: true
-  # Read-only certificate inspection.
+  # Read-only inspection of public 0644 certificates; runs unprivileged.
 
 - name: Cert-swap-decision | register decision fact {{ cert_swap_decision_fact }}
   ansible.builtin.set_fact:

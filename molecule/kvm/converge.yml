@@ -24,6 +24,7 @@
     # The all-nodes Ready gate (tasks/certs/calico-ca-recovery.yml, design D4) must cover the worker's
     # remaining convergence on the shared 2vCPU runner; match the rollout budget above (60 x 10s).
     calico_recovery_nodes_ready_retries: 60
+    calico_recovery_verbose_logs: false
     nfs_mountpoints:
       - host: idm.osgiliath.test
         mountpoints:
