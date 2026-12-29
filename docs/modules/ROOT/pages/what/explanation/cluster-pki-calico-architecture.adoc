@@ -1,0 +1,38 @@
+= Cluster Bootstrap, PKI Swap & Calico Recovery Architecture
+:description: Reference architecture of tcharl.ansible_orchestration: deferred worker joins, 3-CA FreeIPA PKI swap, scratch Kerberos ticketing, Calico recovery, kubeconfig permissions, and NFS PersistentVolumes.
+:keywords: tcharl.ansible_orchestration architecture, calico ca recovery, /run/krb5cc scratch kerberos, kube-cert-renew timer, /home/kubecreds kubeconfig
+
+[.lead]
+Kubernetes is orchestrated across `kube_master` and `kube_node` VMs by `tcharl.ansible_orchestration`, coordinating `containerd`, `firewalld`, FreeIPA PKI enrollment, Calico CNI (`v3.33.1` on Kubernetes `1.36`), unattended certificate renewal, and public reverse-proxy kubeconfig generation.
+
+image::architecture.svg[tcharl.ansible_orchestration full execution pipeline]
+
+include::partial$cluster-endpoint-and-kubeconfig-facts.adoc[]
+
+== Staged Convergence Pipeline
+
+=== 1. Prerequisites, Reverse DNS & Host Firewalling
+
+* Disables swap (`geerlingguy.swap`), converges `geerlingguy.containerd`, enables `br_netfilter` when Calico or `kube-proxy` uses `iptables`, and binds the Kubernetes service-CIDR reverse zone (`10.96.0.0/12` → `0.96.10.in-addr.arpa`) to FreeIPA DNS so `ipacert` SAN PTR checks succeed.
+* Composes xref:routing::index.adoc[`tcharl.ansible_routing`] (`firewall.yml` and `kube-firewall.yml`) to open API server (`6443/tcp`), kubelet, and Calico networking across `kube_firewall_zone` (`internal`) and `kube_firewall_trusted_zone` (`trusted`).
+
+=== 2. Master `kubeadm init` & Deferred Worker Join
+
+* **`kube-install.yml`:** Bootstraps the control plane and Tigera/Calico operator on `kube_master` while installing Kubernetes RPMs *only* on `kube_node` (`kubernetes_join_command: ""`).
+* **`certs/ipa-certs.yml`:** Provisions the three FreeIPA CAs (`kubernetes-ca`, `kubeclusteradm`, `kubernetes-front-proxy-ca`), pre-grants CA ACLs, and enrolls IPA-signed certificates for the API server, front-proxy, kubelet client, controller-manager, and scheduler.
+* **`kube-install-join-node.yml`:** Workers fetch the CA #1 trust anchor directly from FreeIPA (`idm`), wait for the `kubernetesNodes` certificate profile gate, enroll their node-local kubelet certificate on CA #2 using their own `/etc/krb5.keytab`, and join the cluster directly against the IPA-signed API server.
+
+=== 3. Admin Credential Re-Embed, Portable Kubeconfig & 2-CA Bundle Swap
+
+* **`admin-user.yml` & `external-kubeconfig.yml`:** Issues the `4096`-bit `kubeclusteradm` client certificate on CA #2 under `/home/kubecreds` (`kubeadm.crt` / `kubeadm.pem`), re-embeds `/etc/kubernetes/admin.conf` (`0600`, `root:root`), links `/root/.kube/config`, verifies `kubectl get nodes`, and renders `/home/kubecreds/<public_hostname>.kubeconfig`.
+* **`certs/ipa-pki-swap.yml`:** Drops the transient `kubeadm` bootstrap CA in favor of the FreeIPA CA bundle, syncs `kubeadm-config`, and triggers concurrent `calico-node` (`calico_recovery_max_unavailable: "100%"`, with `calico-typha` watch-cache escalation if needed) and `coredns` CA recovery so pod networking stays healthy without manual restarts.
+
+=== 4. Principals-in-Place Kerberos Hygiene & Systemd Renewal
+
+* **Scratch credential caches (`/run/krb5cc`):** The role never invokes ambient shell `kinit` or `/tmp` ticket caches. Every ticket is minted through `tasks/_krb_ticket.yml` into root-only (`0700`, tmpfs) `/run/krb5cc/<slug>.<purpose>.ccache`, pre-cleared before acquisition. Any task requiring realm admin or Vault passwords delegates authentication exclusively to `ipaservers` (`idm`).
+* **Unattended renewal (`kube-cert-renew.timer`):** `certs/ipa-cert-renewal.yml` exports a non-rotating `kubeclusteradm` keytab (`0600`) and installs a systemd timer using `StateDirectory=kube-cert-renew` (`/var/lib/kube-cert-renew`) that renews certificates automatically when remaining validity drops below `kube_cert_renewal_threshold_days` (`30` days).
+
+=== 5. Idempotent NFS `PersistentVolume` Reconciliation & Reset Flow
+
+* **`nfs-mountpoints.yml` → `persistent-volume.yml`:** Renders `/run/kube-nfs-pv/pv.yml` and compares live `PersistentVolume` spec fields (`capacity`, `accessModes`, `persistentVolumeReclaimPolicy`, `storageClassName`, `volumeMode`, `nfs`) and `Released` status before recreating drifted or unbound PVs.
+* **Teardown (`reset_kube: True` or manual recovery):** Passing `reset_kube: True` triggers `tasks/delete.yml` (drains nodes, revokes discarded IPA leaf certs while preserving CAs/ACLs, wipes kubelet state, and reboots). When manual node recovery is required outside Ansible, operators follow xref:how/how-to/uninstall-kubernetes-admin.adoc[Reset or Uninstall Kubernetes Nodes].

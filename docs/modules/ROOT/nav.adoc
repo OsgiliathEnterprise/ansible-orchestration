@@ -1,0 +1,10 @@
+* xref:index.adoc[Overview (Why · What · How)]
+* xref:toc.adoc[Table of Contents]
+* Why
+** xref:why/explanation/freeipa-pki-and-port443-api.adoc[3-CA FreeIPA PKI & Port-443 API Rationale]
+* What
+** xref:what/explanation/cluster-pki-calico-architecture.adoc[Cluster Bootstrap, PKI Swap & Calico Recovery Architecture]
+* How
+** xref:how/how-to/connect-kubectl-user.adoc[Connect kubectl Over HTTPS Port 443]
+** xref:how/how-to/uninstall-kubernetes-admin.adoc[Reset or Uninstall Kubernetes Nodes]
+** xref:how/reference/role-variables.adoc[Role Variables Reference]

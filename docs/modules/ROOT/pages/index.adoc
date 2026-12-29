@@ -1,0 +1,35 @@
+= Kubernetes Cluster (`tcharl.ansible_orchestration`)
+:description: FreeIPA 3-CA PKI Kubernetes orchestration, Calico CNI networking, NFS PersistentVolumes, and port-443 reverse-proxy kubeconfig access with tcharl.ansible_orchestration.
+:keywords: kubernetes orchestration ansible, freeipa pki kubernetes, calico cni, kubectl port 443 kubeconfig, tcharl.ansible_orchestration
+
+[.lead]
+include::partial$pitch.adoc[]
+
+== Why — Value & Lifecycle Position
+
+* **Runs after NFS storage (`2.7` → `2.8`) and before Helm CLI (`2.9`):** Converges `kube_master` and `kube_node` VMs once `containerd` is active, swap is disabled, and xref:nfs-client::index.adoc[`tcharl.nfs_client`] mounts are ready, then hands `/etc/kubernetes/admin.conf` to xref:orchestration-cli::index.adoc[`tcharl.ansible_orchestration_cli`].
+* **Enterprise PKI & standard HTTPS `443` access:** Replaces unmanaged `kubeadm` self-signed roots with three purpose-isolated FreeIPA CAs, renews certificates via a systemd timer, and exposes the API at `https://platform.<domain>` on TCP `443` without legacy `:6443` port forwards or SSH tunnels.
+* Rationale: xref:why/explanation/freeipa-pki-and-port443-api.adoc[3-CA FreeIPA PKI, Bridged BGP Networking & Port-443 API Rationale].
+
+== What — Illustrated Architecture
+
+image::architecture.svg[tcharl.ansible_orchestration 3-CA FreeIPA PKI, Calico CNI, and port-443 API architecture]
+
+`tcharl.ansible_orchestration` orchestrates deferred FreeIPA-anchored worker joins, concurrent Calico/CoreDNS CA-swap recovery, root-only `/run/krb5cc` scratch Kerberos ticketing, and idempotent NFS `PersistentVolume` manifests. See xref:what/explanation/cluster-pki-calico-architecture.adoc[Cluster Bootstrap, PKI Swap & Calico Recovery Architecture].
+
+== How — Quick Usage & Configuration
+
+[source,yaml]
+----
+# inventories/configure-vms/group_vars/kube_master/vars.yml
+kubernetes_allow_pods_on_master: False
+kube_firewall_zone: 'internal'
+kube_public_hostname: "platform.<domain>"
+kube_public_tls_externally_managed: true
+----
+
+* End-user workstation access: xref:how/how-to/connect-kubectl-user.adoc[Connect `kubectl` to your cluster over HTTPS port 443]
+* Operator teardown & recovery: xref:how/how-to/uninstall-kubernetes-admin.adoc[Reset or manually uninstall Kubernetes on cluster nodes]
+* Downstream Helm & manifest CLI: xref:orchestration-cli::index.adoc[Helm & Cluster CLI (`tcharl.ansible_orchestration_cli`)]
+* Variables: xref:how/reference/role-variables.adoc[Role variables reference]
+* Full index: xref:toc.adoc[Fragment Table of Contents]

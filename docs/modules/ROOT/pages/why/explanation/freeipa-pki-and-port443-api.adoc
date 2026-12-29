@@ -1,0 +1,27 @@
+= 3-CA FreeIPA PKI, Bridged BGP Networking & Port-443 API Rationale
+:description: Why Osgiliath replaces kubeadm self-signed CAs with three FreeIPA sub-CAs, enforces bridged VM networking for Calico BGP, and serves the Kubernetes API over port 443.
+:keywords: kubernetes freeipa ca hierarchy, calico bgp bridge mode, kubernetes api port 443 reverse proxy, tcharl.ansible_orchestration rationale
+
+[.lead]
+Vanilla `kubeadm` clusters rely on local self-signed CA files on the control plane and raw `:6443` TCP exposure. `tcharl.ansible_orchestration` elevates the cluster into a first-class citizen of the FreeIPA realm and the edge reverse proxy.
+
+== Why Three Separate FreeIPA Lightweight CAs?
+
+Sharing a single CA across serving certificates, kubelet clients, and API aggregation proxies allows any compromised client issuer to spoof the aggregation front-proxy or API server. `tcharl.ansible_orchestration` provisions three strictly scoped FreeIPA CAs:
+
+1. **CA #1 (`kubernetes-ca`):** Signs the `kube-apiserver` serving certificate (including `kubernetes-svc.<domain>`, `kubernetes-master.<domain>`, `kube_public_hostname`, and service/host SAN IPs) plus controller-manager and scheduler client certs.
+2. **CA #2 (`kubeclusteradm`):** Signs client authentication certificates only — worker node kubelet identities (`kubernetesNodes` profile) and the `4096`-bit `kubeclusteradm` cluster-admin credential (`kubeAdministrators` profile).
+3. **CA #3 (`kubernetes-front-proxy-ca`):** Dedicated exclusively to the Kubernetes aggregation layer (`front-proxy-client`), preventing privilege escalation across trust domains.
+
+== Why Bridged VM Networking for Calico CNI?
+
+Guest VMs running `kube_master` and `kube_node` must operate in **bridged** network mode (typically subnetworked with adjacent node IPs) rather than hypervisor NAT or Host-Only mode. Under NAT, Calico BGP policies observe traffic originating from the hypervisor host IP rather than distinct peer nodes, causing asymmetric routing defects.
+
+== Why Expose the API at `https://platform.<domain>` (`443/tcp`)?
+
+* **Retires fragile `:6443` port forwards and SSH tunnels:** Corporate networks and firewalls routinely block non-standard TCP ports like `6443`, whereas `443/tcp` traverses standard HTTPS paths cleanly through `tcharl.reverse_proxy`.
+* **Edge TLS + mTLS / Bearer authentication:** Unauthenticated requests to `https://platform.<domain>` are rejected (`401`), while `kubectl` authenticates seamlessly using the portable `/home/kubecreds/<public_hostname>.kubeconfig` bundle (see xref:how/how-to/connect-kubectl-user.adoc[Connect `kubectl` Over HTTPS Port 443]).
+
+== Stateful Storage Integration
+
+Combined with xref:nfs-server::index.adoc[`tcharl.nfs_server`] and xref:nfs-client::index.adoc[`tcharl.nfs_client`], mounting shared NFS exports across nodes (or configuring `csi_mount: Yes` / `nfs_mountpoints`) lets `tcharl.ansible_orchestration` reconcile stateful `PersistentVolume` resources automatically without re-creating healthy volumes on subsequent converges.

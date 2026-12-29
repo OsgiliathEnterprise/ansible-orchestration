@@ -1,0 +1,95 @@
+= Reset or Uninstall Kubernetes Nodes
+:page-persona: admin
+:description: Operator runbook to reset a cluster via reset_kube or manually drain, reset, and purge Kubernetes, etcd, Calico, and containerd state on master and worker nodes.
+:keywords: uninstall kubernetes node, kubeadm reset fedora, cleanup calico etcd containerd, reset_kube ansible, tcharl.ansible_orchestration admin
+
+[.lead]
+This operator guide shows how to tear down and wipe Kubernetes, Calico, `etcd`, and `containerd` state on `kube_master` and `kube_node` hosts — either automatically with `reset_kube: True` or manually when recovering from a mid-flight failure before re-running `tcharl.ansible_orchestration`.
+
+== Prerequisites
+
+* Root access (`sudo`) on the affected master and/or worker nodes.
+* The node belongs to the platform cluster inventory (`kube_master` or `kube_node`).
+
+include::partial$cluster-endpoint-and-kubeconfig-facts.adoc[]
+
+== Steps
+
+=== Option A: Automated Ansible Cluster Reset (`reset_kube: True`)
+
+When SSH and Ansible connectivity are healthy, `tcharl.ansible_orchestration` includes a built-in teardown gate (`tasks/delete.yml`) that drains nodes, revokes discarded FreeIPA leaf certificates (preserving the three FreeIPA CAs, profiles, and CA ACLs), unmounts kubelet volumes, wipes Kubernetes configuration, and reboots before converging fresh cluster state:
+
+[source,bash]
+----
+ansible-playbook -i inventories/configure-vms osgiliath-configure.yml \
+  --vault-password-file .vault_pass.txt -K \
+  -e reset_kube=True
+----
+
+=== Option B: Full Manual Uninstall Procedure on a Node
+
+If a previous installation failed mid-way and you need to purge a node manually from an SSH session so roles can be reinstalled cleanly:
+
+1. **On `kube_master` only**, drain and delete the target `<node-name>` from the cluster:
++
+[source,bash]
+----
+sudo kubectl drain <node-name> --delete-local-data --force --ignore-daemonsets # only on master
+sudo kubectl delete node <node-name> # only on master
+----
+
+2. **On the affected node (master or worker)**, run `kubeadm reset`, remove Kubernetes/containerd RPM packages, and delete all residual CNI, PKI, `etcd`, kubelet, Calico, and `/home/kubecreds` directories:
++
+[source,bash]
+----
+sudo kubeadm reset
+sudo dnf remove kubeadm containerd.io kubectl kubelet kubernetes-cni kubernetes-client kubernetes-ansible kubernetes-node kubernetes-master
+sudo rm -rf \
+  /etc/cni \
+  /etc/kubernetes \
+  /etc/sysconfig/kubelet \
+  /etc/systemd/system/multi-user.target.wants/kubelet.service \
+  /usr/lib/etcd \
+  /usr/lib/kubelet \
+  /usr/lib/systemd/system/kubelet.service \
+  /usr/lib/systemd/system/kubelet.service.d \
+  /var/lib/etcd \
+  /var/lib/cni \
+  /var/lib/kubelet \
+  /usr/local/bin/kubectl-calico \
+  /etc/containerd \
+  /opt/containerd \
+  /var/lib/containerd \
+  /root/.kube \
+  /home/kubecreds \
+  /etc/calico
+----
+
+=== Option C: Partial Cleanup Recovery on `kube_master` (Active Mount Busy Errors)
+
+If you missed `kubeadm reset` before removing packages and `/var/lib/kubelet` reports active mount busy errors on `kube_master`, stop `containerd` and unmount busy pod paths explicitly before deleting the directories:
+
+[source,bash]
+----
+sudo dnf remove kubelet kubectl kubeadm kubernetes-cni containerd
+sudo rm -rf /etc/kubernetes/
+sudo rm -rf /var/lib/etcd/
+sudo rm -rf /etc/calico
+sudo service containerd stop
+sudo rm -rf /var/lib/kubelet   # note any busy mount paths reported
+sudo umount <busy-mount-paths>
+sudo rm -rf /var/lib/kubelet
+sudo rm -rf /usr/lib/kubelet
+sudo rm -rf /var/lib/containerd/
+----
+
+== Verification
+
+Confirm no `kubelet` or `containerd` units remain active, no residual `/var/lib/kubelet` mounts exist, and port `6443` is closed prior to re-running `osgiliath-configure.yml`:
+
+[source,bash]
+----
+mount | grep kubelet || echo "No residual kubelet mounts"
+sudo ss -tlnp | grep 6443 || echo "Port 6443 clear"
+ls -la /etc/kubernetes /var/lib/etcd /home/kubecreds 2>/dev/null || echo "Directories purged"
+----

@@ -1,0 +1,64 @@
+= Connect `kubectl` Over HTTPS Port 443
+:page-persona: user
+:description: Connect kubectl through the public Kubernetes HTTPS vhost (https://platform.<domain>) using the generated mTLS kubeconfig on port 443 without legacy 6443 tunnels.
+:keywords: kubernetes kubectl, public apiserver, mtls, kubeconfig, reverse proxy, port 443, tcharl.ansible_orchestration
+
+[.lead]
+Use the generated `<public_hostname>.kubeconfig` to reach `https://platform.<domain>` through the reverse proxy on standard HTTPS port `443`. No SSH tunnel or `:6443` host forwarding is required.
+
+== Prerequisites
+
+* The platform VMs are provisioned and configured (see xref:platform::how/tutorial/first-platform-deployment-user.adoc[First Platform Deployment]).
+* Public DNS for `platform.<domain>` resolves to your router or edge ingress, and ports `80/tcp` and `443/tcp` reach the `reverse_proxy` host.
+* `kube_public_hostname` (for example `platform.<domain>`) was configured so `/home/kubecreds/<public_hostname>.kubeconfig` exists on `kube_master`, and you have permission to copy it.
+* `kubectl` is installed on your workstation.
+
+include::partial$cluster-endpoint-and-kubeconfig-facts.adoc[]
+
+== Steps
+
+=== 1. Copy the Generated Kubeconfig from `kube_master`
+
+Create a local `~/.kube` directory, copy `/home/kubecreds/<public_hostname>.kubeconfig` from the control-plane host, restrict permissions to `0600`, and export `KUBECONFIG`:
+
+[source,bash]
+----
+mkdir -p ~/.kube
+scp <kube-user>@<master-host>:/home/kubecreds/<public_hostname>.kubeconfig \
+  ~/.kube/<public_hostname>.kubeconfig
+chmod 600 ~/.kube/<public_hostname>.kubeconfig
+export KUBECONFIG="$HOME/.kube/<public_hostname>.kubeconfig"
+----
+
+IMPORTANT: The kubeconfig file contains your API endpoint and `kubeclusteradm` client private key. Keep it private (`0600`); never paste its certificate or key data into issue trackers, chat logs, or documentation.
+
+=== 2. Confirm the Public Endpoint & Unauthenticated Edge Response
+
+Probe the `/version` endpoint without client credentials, then check the configured `kubectl` cluster and context:
+
+[source,bash]
+----
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://platform.<domain>/version
+kubectl config get-clusters
+kubectl config get-contexts
+----
+
+NOTE: An unauthenticated `curl` returns `401` at the reverse-proxy edge. This is expected — authenticated `kubectl` requests present the client mTLS identity (or Bearer-token fallback) embedded in `<public_hostname>.kubeconfig`.
+
+=== 3. Run Representative Cluster Operations
+
+Query node status and test streaming API operations (`logs` and `exec`):
+
+[source,bash]
+----
+kubectl get nodes
+kubectl logs <pod> -n <namespace>
+kubectl exec <pod> -n <namespace> -- <command>
+----
+
+== Verification
+
+* All control-plane (`kube_master`) and worker (`kube_node`) machines appear as `Ready` in `kubectl get nodes`.
+* Both `kubectl logs` and `kubectl exec` succeed over HTTPS port `443` against `https://platform.<domain>` without any `:6443` forwarding rule or SSH tunnel.
+* Once connected, proceed to xref:platform::how/tutorial/deploy-kubernetes-workload-user.adoc[Deploy a Mesh-Enabled Kubernetes Workload].

@@ -1,0 +1,19 @@
+= Table of Contents — Kubernetes Cluster
+:description: Complete Diataxis index for the tcharl.ansible_orchestration Antora documentation fragment.
+
+[.lead]
+Browse all documentation articles for `tcharl.ansible_orchestration` organized by **Why**, **What**, and **How**.
+
+== Why — Value & Rationale
+
+* **Explanation:** xref:why/explanation/freeipa-pki-and-port443-api.adoc[3-CA FreeIPA PKI, Bridged BGP Networking & Port-443 API Rationale]
+
+== What — Architecture
+
+* **Explanation:** xref:what/explanation/cluster-pki-calico-architecture.adoc[Cluster Bootstrap, PKI Swap & Calico Recovery Architecture]
+
+== How — Operations & Reference
+
+* **How-To Guide (User):** xref:how/how-to/connect-kubectl-user.adoc[Connect `kubectl` Over HTTPS Port 443]
+* **How-To Guide (Admin):** xref:how/how-to/uninstall-kubernetes-admin.adoc[Reset or Uninstall Kubernetes Nodes]
+* **Reference:** xref:how/reference/role-variables.adoc[Role Variables Reference]
