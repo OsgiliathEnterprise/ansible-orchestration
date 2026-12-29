@@ -2,12 +2,32 @@
 roles:
   # Install a role from Ansible Galaxy.
   - name: geerlingguy.swap
+    src: git+https://github.com/geerlingguy/ansible-role-swap.git
+    version: 2.2.0
   - name: geerlingguy.containerd
+    src: git+https://github.com/geerlingguy/ansible-role-containerd.git
+    version: 1.4.1
   - name: mrlesmithjr.manage_lvm
+    src: git+https://github.com/mrlesmithjr/ansible-manage-lvm.git
+    version: v0.2.14
   - name: robertdebock.bootstrap
+    src: git+https://github.com/robertdebock/ansible-role-bootstrap.git
+    version: 7.7.0
   - name: robertdebock.environment
+    src: git+https://github.com/robertdebock/ansible-role-environment.git
+    version: 3.6.0
   - name: robertdebock.core_dependencies
+    src: git+https://github.com/robertdebock/ansible-role-core_dependencies.git
+    version: 2.7.0
   - name: robertdebock.reboot
+    src: git+https://github.com/robertdebock/ansible-role-reboot.git
+    version: 3.8.0
   - name: robertdebock.fail2ban
+    src: git+https://github.com/robertdebock/ansible-role-fail2ban.git
+    version: 5.6.0
   - name: robertdebock.epel
+    src: git+https://github.com/robertdebock/ansible-role-epel.git
+    version: 4.6.0
   - name: geerlingguy.ntp
+    src: git+https://github.com/geerlingguy/ansible-role-ntp.git
+    version: 4.0.1

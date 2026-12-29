@@ -1,8 +1,13 @@
 ---
 collections:
-  - name: freeipa.ansible_freeipa
-  - name: community.crypto
-  - name: community.general
-  - name: kubernetes.core
-  - name: ansible.posix
+  - name: git+https://github.com/OsgiliathEnterprise/ansible-freeipa.git
+    version: 1.18.0
+  - name: git+https://github.com/ansible-collections/community.crypto.git
+    version: 3.7.0
+  - name: git+https://github.com/ansible-collections/community.general.git
+    version: 14.1.0
+  - name: git+https://github.com/ansible-collections/kubernetes.core.git
+    version: 7.0.0
+  - name: git+https://github.com/ansible-collections/ansible.posix.git
   # - name: ansible.netcommon  # Temporarily disabled - hash mismatch with galaxy
+    version: 2.2.2

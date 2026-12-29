@@ -4,6 +4,8 @@ import re
 
 import pytest
 
+DOMAIN = os.environ.get("MOLECULE_DOMAIN", "orch.test")
+
 
 def _kube_hosts():
     if "MOLECULE_INVENTORY_FILE" not in os.environ:
@@ -32,7 +34,7 @@ def _snapshot(host, name):
 
 def _require_master(host):
     hostname = host.run("hostname").stdout.strip()
-    if hostname != "master.osgiliath.test":
+    if hostname != f"master.{DOMAIN}":
         pytest.skip("IPA snapshots are recorded on the master")
 
 
@@ -103,11 +105,11 @@ def test_ipa_profile_and_acl_drift_are_repaired(host):
     )
     assert (
         "Hosts:" in kubernetes_acl
-        and "master.osgiliath.test" in kubernetes_acl
+        and f"master.{DOMAIN}" in kubernetes_acl
     )
     assert (
         "Hosts:" in front_proxy_acl
-        and "master.osgiliath.test" in front_proxy_acl
+        and f"master.{DOMAIN}" in front_proxy_acl
     )
     assert (
         "profile-subject=policyset.serverCertSet.1.default.params.name="

@@ -9,9 +9,9 @@
   vars:
     secure_logs: False
     standalone_role: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     company_realm_password: '123ADMin'
-    kube_public_hostname: platform.osgiliath.test
+    kube_public_hostname: "platform.{{ company_domain }}"
     kube_public_tls_externally_managed: false
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
@@ -19,7 +19,7 @@
     reset_kube: False
     calico_recovery_verbose_logs: true
     nfs_mountpoints:
-      - host: idm.osgiliath.test
+      - host: "{{ groups['ipaservers'] | first }}"
         mountpoints:
           - local: /net
             remote: /var/nfs/volume

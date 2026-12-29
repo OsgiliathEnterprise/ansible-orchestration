@@ -148,8 +148,8 @@
     grep -q '^policyset\.serverCertSet\.1\.default\.params\.name=CN=drifted' "$f"
     ipa certprofile-mod kubeScheduler --file "$f" --desc "Kubernetes scheduler client certificate" --store TRUE
     ipa caacl-remove-profile kubeclusteradm-acl --certprofile kubeScheduler || true
-    ipa caacl-remove-host kubernetes-ca-acl --hosts=master.osgiliath.test || true
-    ipa caacl-remove-host kubernetes-front-proxy-ca-acl --hosts=master.osgiliath.test || true
+    ipa caacl-remove-host kubernetes-ca-acl --hosts={{ groups['kube_master'] | first }} || true
+    ipa caacl-remove-host kubernetes-front-proxy-ca-acl --hosts={{ groups['kube_master'] | first }} || true
   delegate_to: "{{ groups['ipaservers'] | first }}"
   environment:
     KRB5CCNAME: /run/krb5cc/admin.reset_preservation.ccache

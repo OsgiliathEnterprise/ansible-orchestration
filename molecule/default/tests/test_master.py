@@ -1,10 +1,15 @@
+import testinfra.utils.ansible_runner
 """Role testing files using testinfra."""
 import base64
 import json
 import os
 import re
 
-testinfra_hosts = ["master.osgiliath.test"]
+DOMAIN = os.environ.get("MOLECULE_DOMAIN", "orch.test")
+
+testinfra_hosts = testinfra.utils.ansible_runner.AnsibleRunner(
+    os.environ["MOLECULE_INVENTORY_FILE"]
+).get_hosts("kube_master")
 
 
 def _all_containers_ready(pod):
@@ -177,6 +182,7 @@ def test_tigera_operator_pods_running(host):
 
 # CNI and DNS health tests
 
+
 def test_coredns_pods_ready(host):
     """Every coredns replica has all containers Ready. coredns is restarted after the calico
     install (kube-install.yml), so allow time for the rollout to settle."""
@@ -222,7 +228,7 @@ def test_coredns_uses_idm_upstream(host):
     """The post-PKI-swap Corefile must forward to IDM, never to a node resolver stub."""
     with host.sudo():
         config = host.run("kubectl get configmap coredns -n kube-system -o json")
-        idm = host.run("getent ahostsv4 idm.osgiliath.test | awk 'NR==1 {print $1}'")
+        idm = host.run(f"getent ahostsv4 idm.{DOMAIN} | awk 'NR==1 {{print $1}}'")
     assert config.rc == 0, f"cannot read CoreDNS ConfigMap: {config.stderr}"
     assert idm.rc == 0 and idm.stdout.strip(), f"cannot resolve IDM address: {idm.stderr}"
     corefile = json.loads(config.stdout)["data"]["Corefile"]
@@ -335,7 +341,7 @@ def test_kubectl_get_nodes_matches_inventory(host):
 
     runner = ansible_runner.AnsibleRunner(os.environ["MOLECULE_INVENTORY_FILE"])
     expected = sorted(runner.get_hosts("kube_master") + runner.get_hosts("kube_node"))
-    command = "kubectl get nodes --no-headers | awk '{print $1}'"
+    command = "kubectl get nodes --no-headers | awk '{{{print $1}}}'"
     with host.sudo():
         cmd = host.run(command)
         actual = sorted(line for line in cmd.stdout.splitlines() if line.strip())
@@ -442,7 +448,7 @@ def test_control_plane_kubeconfigs_are_private(host):
 def test_external_consumer_kubeconfig(host):
     """When the public endpoint is enabled, its portable kubeconfig is private and complete."""
     expected_host = _expected_public_hostname()
-    target_host = expected_host or "platform.osgiliath.test"
+    target_host = expected_host or f"platform.{DOMAIN}"
     path = f"/home/kubecreds/{target_host}.kubeconfig"
     with host.sudo():
         cfg = host.file(path)
@@ -468,7 +474,7 @@ def test_external_consumer_kubeconfig(host):
     if ca_match:
         ca_pem = base64.b64decode(ca_match.group(1)).decode()
         assert ca_pem.count("BEGIN CERTIFICATE") >= 2
-    assert "server: https://master.osgiliath.test:6443" in admin
+    assert f"server: https://master.{DOMAIN}:6443" in admin
 
 
 def test_kubectl_get_nodes_with_ipa_credentials(host):
@@ -505,6 +511,7 @@ def test_node_ready_via_master_admin_conf(host):
 
 
 # IPA PKI bootstrap tests
+
 
 def test_ca_crt_exists_at_pki_path(host):
     f = host.file("/etc/kubernetes/pki/ca.crt")
@@ -655,8 +662,8 @@ def test_apiserver_cert_contains_required_dns_sans(host):
         )
     expected = {
         f"DNS:{hostname}",
-        "DNS:kubernetes-svc.osgiliath.test",
-        "DNS:kubernetes-master.osgiliath.test",
+        f"DNS:kubernetes-svc.{DOMAIN}",
+        f"DNS:kubernetes-master.{DOMAIN}",
     }
     public_hostname = _expected_public_hostname()
     if public_hostname:
@@ -670,9 +677,9 @@ def test_apiserver_fullchain_validates_against_ipa_root(host):
     with host.sudo():
         count = host.run("grep -c 'BEGIN CERTIFICATE' /etc/kubernetes/pki/apiserver.crt")
         handshake = host.run(
-            "timeout 15 openssl s_client -connect master.osgiliath.test:6443 "
+            f"timeout 15 openssl s_client -connect master.{DOMAIN}:6443 "
             "-CAfile /etc/ipa/ca.crt -verify_return_error -verify_hostname "
-            "master.osgiliath.test -brief </dev/null"
+            f"master.{DOMAIN} -brief </dev/null"
         )
     assert int(count.stdout.strip()) == 2, "apiserver.crt must contain exactly two certificates"
     assert handshake.rc == 0, f"API TLS chain did not validate against /etc/ipa/ca.crt: {handshake.stderr}"
@@ -794,6 +801,7 @@ def test_api_server_static_pod_running_after_swap(host):
 
 # Unattended certificate renewal tests
 
+
 def test_cert_renewal_script_installed(host):
     f = host.file("/usr/local/sbin/kube-cert-renew.sh")
     assert f.exists
@@ -861,7 +869,7 @@ def test_cert_renewal_noop_tick_does_not_churn(host):
     """A tick with nothing eligible must not rewrite certs or restart services (no-churn)."""
     serial_cmd = "openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -serial"
     enter_cmd = "systemctl show kubelet -p ActiveEnterTimestamp"
-    external_cmd = "sha256sum /home/kubecreds/platform.osgiliath.test.kubeconfig 2>/dev/null || true"
+    external_cmd = f"sha256sum /home/kubecreds/platform.{DOMAIN}.kubeconfig 2>/dev/null || true"
     with host.sudo():
         serial_before = host.run(serial_cmd).stdout
         enter_before = host.run(enter_cmd).stdout
@@ -905,14 +913,14 @@ def test_forced_cert_renewal_preserves_fullchains_and_sans(host):
         ).stdout
     assert int(api_count.strip()) == 2, "renewal must preserve the apiserver fullchain"
     assert int(admin_count.strip()) == 2, "renewal must preserve the admin fullchain"
-    assert "DNS:kubernetes-svc.osgiliath.test" in sans
+    assert f"DNS:kubernetes-svc.{DOMAIN}" in sans
     assert "kubernetes-front-proxy-ca" in front_issuer
     assert int(cm_embedded.strip()) >= 1, "renewal must keep controller-manager credentials embedded"
     assert int(scheduler_embedded.strip()) >= 1, "renewal must keep scheduler credentials embedded"
     assert int(admin_reference.strip()) == 1, "admin.conf must reference the renewed fullchain"
     assert int(admin_embedded.strip()) == 0, "admin.conf must not retain stale embedded credentials"
     expected_host = _expected_public_hostname()
-    target_host = expected_host or "platform.osgiliath.test"
+    target_host = expected_host or f"platform.{DOMAIN}"
     ext_path = f"/home/kubecreds/{target_host}.kubeconfig"
     with host.sudo():
         ext_exists = host.file(ext_path).exists
