@@ -158,7 +158,14 @@
     calico_version: "{{ calico_cni_version }}"
     kubernetes_calico_configuration_file: "{{ calico_configuration_file.msg }}"
     kubernetes_allow_pods_on_control_plane: "{{ kubernetes_allow_pods_on_master }}"
-    kubernetes_ignore_preflight_errors: "Firewalld,SystemVerification"
+    kubernetes_ignore_preflight_errors: >-
+      {{
+        'Firewalld,SystemVerification'
+        ~ ('' if (orchestration_bridge_nf_call_iptables_enabled | bool)
+           else ',FileContent--proc-sys-net-bridge-bridge-nf-call-iptables')
+      }}
+    kubernetes_kubeadm_init_extra_opts: >-
+      {{ '--skip-phases=addon/kube-proxy' if (kube_proxy_mode | default('') | length == 0) else '' }}
     kubernetes_role: "{{ kube_node_role.msg }}"
     kubernetes_join_command: ""
     kubernetes_kube_port: "{{ orchestration_kube_port }}"
@@ -179,6 +186,34 @@
     kubernetes_config_kubelet_configuration:
       cgroupDriver: systemd
       resolvConf: /run/systemd/resolve/resolv.conf
+    kubernetes_config_kube_proxy_configuration: >-
+      {{ {'mode': kube_proxy_mode} if (kube_proxy_mode | default('') | length > 0) else {} }}
+
+- name: Kube-install | Undo tcharl.kubernetes br_netfilter load when iptables dataplane is not used
+  # tcharl.kubernetes (upstream fork) unconditionally loads and persists br_netfilter in
+  # sysctl-setup.yml. When neither Calico nor kube-proxy uses iptables, remove any sysctl
+  # entries it wrote and unload/unpersist br_netfilter without modifying the fork.
+  when:
+    - not kube_already_initialized.stat.exists
+    - not kube_node_already_joined.stat.exists
+    - not (orchestration_bridge_nf_call_iptables_enabled | bool)
+  block:
+    - name: Kube-install | Remove bridge-nf-call sysctl entries written by tcharl.kubernetes
+      ansible.posix.sysctl:
+        name: "{{ item }}"
+        state: absent
+        reload: false
+      loop:
+        - net.bridge.bridge-nf-call-iptables
+        - net.bridge.bridge-nf-call-ip6tables
+      become: true
+
+    - name: Kube-install | Unload and unpersist br_netfilter loaded by tcharl.kubernetes
+      community.general.modprobe:
+        name: br_netfilter
+        state: absent
+        persistent: absent
+      become: true
 
 - name: Kube-install | Secure control-plane kubeconfigs
   ansible.builtin.file:

@@ -359,7 +359,7 @@
 
     - name: Kube-install-join | wait for node to appear in cluster
       # Per-node identity via kubelet.conf (no admin.conf dependency); the python client is already
-      # installed on nodes by prereq.yml. k8s_info is read-only, so no changed_when needed.
+      # installed on nodes by prerequisites.yml. k8s_info is read-only, so no changed_when needed.
       # Kubernetes registers the Node object under the host's configured hostname (matching the
       # node client cert CN=system:node:<orchestration_host_hostname>), not the inventory alias:
       # under Node,RBAC authorization, querying any other name returns a permanent 403 Forbidden.

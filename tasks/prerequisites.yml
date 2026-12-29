@@ -1,0 +1,97 @@
+---
+
+- name: Prereq | Install needed package
+  ansible.builtin.package:
+    name:
+      - python3-pip
+      - python3-packaging
+      - iproute-tc
+      - python3-pyOpenSSL
+      - python3-cryptography
+      - wget
+      - bird
+      - libcap
+      - crictl
+      - python3-kubernetes
+    state: present
+  become: true
+
+- name: Prereq | remove unwanted packages
+  ansible.builtin.package:
+    name:
+      - zram-generator-defaults
+    state: absent
+  become: true
+
+- name: Prereq | ensure swap disabled
+  ansible.builtin.command: "swapoff --all"
+  changed_when: false
+  become: true
+
+- name: Prereq | Put SELinux in permissive mode, logging actions that would be blocked.
+  ansible.posix.selinux:
+    policy: targeted
+    state: permissive
+  become: true
+
+- name: Prereq | configure CRI kernel modules and sysctls
+  when:
+    - kube_masters_group in group_names or kube_nodes_group in group_names
+  block:
+    - name: Prereq | activate CRI kernel modules
+      community.general.modprobe:
+        name: "{{ item }}"
+        state: present
+        persistent: present
+      loop:
+        - "overlay"
+        - "nf_conntrack"
+      become: true
+
+    - name: Prereq | activate ip_forward sysctl flag
+      ansible.posix.sysctl:
+        name: net.ipv4.ip_forward
+        value: '1'
+        sysctl_set: true
+        state: present
+        reload: true
+      become: true
+
+    - name: Prereq | increase conntrack max
+      ansible.posix.sysctl:
+        name: net.netfilter.nf_conntrack_max
+        value: '1000000'
+        sysctl_set: true
+        state: present
+        reload: true
+      become: true
+
+- name: Prereq | configure bridge netfilter for iptables dataplane
+  when:
+    - kube_masters_group in group_names or kube_nodes_group in group_names
+    - orchestration_bridge_nf_call_iptables_enabled | bool
+  block:
+    - name: Prereq | activate br_netfilter kernel module
+      community.general.modprobe:
+        name: br_netfilter
+        state: present
+        persistent: present
+      become: true
+
+    - name: Prereq | activate bridge-nf-call-iptables
+      ansible.posix.sysctl:
+        name: net.bridge.bridge-nf-call-iptables
+        value: '1'
+        sysctl_set: true
+        state: present
+        reload: true
+      become: true
+
+    - name: Prereq | activate bridge-nf-call-ip6tables
+      ansible.posix.sysctl:
+        name: net.bridge.bridge-nf-call-ip6tables
+        value: '1'
+        sysctl_set: true
+        state: present
+        reload: true
+      become: true

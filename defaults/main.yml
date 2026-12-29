@@ -69,6 +69,15 @@ k8s_version: "1.36" # See compatibility matrix with calico
 kubernetes_package_version: "{{ k8s_version }}.2-150500.2.1"
 calico_cni_version: "v3.33.1"
 calico_os: "linux"
+# Calico Linux dataplane mode (Iptables, BPF, or Nftables).
+calico_linux_dataplane: "Iptables"
+# kube-proxy dataplane mode passed to KubeProxyConfiguration (iptables, nftables, or ipvs;
+# set empty to skip the kube-proxy addon phase in kubeadm init, e.g. with Calico BPF).
+kube_proxy_mode: "iptables"
+# Enable br_netfilter and net.bridge.bridge-nf-call-iptables/ip6tables whenever either
+# Calico or kube-proxy relies on iptables.
+orchestration_bridge_nf_call_iptables_enabled: >-
+  {{ (calico_linux_dataplane == 'Iptables') or (kube_proxy_mode == 'iptables') }}
 helm_version: "v3.22.0"
 kubernetes_api_ready_retries: 12
 kubernetes_api_ready_delay: 10

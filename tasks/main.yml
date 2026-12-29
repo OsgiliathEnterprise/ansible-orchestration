@@ -18,14 +18,11 @@
   when:
    - kube_nodes_group in group_names or kube_masters_group in group_names
 
-- name: Install needed packages
-  ansible.builtin.import_tasks: prereq.yml
+- name: Prerequisites
+  ansible.builtin.import_tasks: prerequisites.yml
 
 - name: Gather facts
   ansible.builtin.include_tasks: facts.yml
-
-- name: Prepare node for cri
-  ansible.builtin.include_tasks: cri.yml
 
 - name: Configure firewall
   ansible.builtin.include_tasks: firewall.yml

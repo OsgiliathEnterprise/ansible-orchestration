@@ -51,9 +51,8 @@ main.yml
 |   |-- snippet_containerd.yml
 |       |-- role: geerlingguy.containerd
 |-- fix-requirements.yml          [kube_masters_group or kube_nodes_group]
-|-- prereq.yml
+|-- prerequisites.yml
 |-- facts.yml                   (derived API SANs, public endpoint identity and kubeconfig path)
-|-- cri.yml
 |-- firewall.yml                  [role: tcharl.ansible_routing x3]
 |-- kube-install.yml              [master: kubeadm init | node: packages only]
 |   |-- role: tcharl.kubernetes   (join disabled: kubernetes_join_command: "")

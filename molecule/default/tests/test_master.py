@@ -42,9 +42,14 @@ def _expected_public_hostname():
     converge_file = os.path.join(scenario_dir, "converge.yml")
     if os.path.isfile(converge_file):
         with open(converge_file, encoding="utf-8") as fh:
-            match = re.search(r"^\s*kube_public_hostname:\s*(\S+)", fh.read(), re.M)
+            match = re.search(
+                r"""^\s*kube_public_hostname:\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))""",
+                fh.read(),
+                re.M,
+            )
         if match:
-            return match.group(1).strip("'\"")
+            raw = next((g for g in match.groups() if g is not None), "")
+            return re.sub(r"\{\{\s*company_domain\s*\}\}", DOMAIN, raw).strip()
         return ""
     return None
 
