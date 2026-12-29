@@ -13,10 +13,10 @@
     kube_firewall_zone: 'internal'
     reset_kube: False
     standalone_role: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     company_realm_password: '123ADMin'
     nfs_mountpoints:
-      - host: idm.osgiliath.test
+      - host: "{{ groups['ipaservers'] | first }}"
         mountpoints:
           - remote: /var/shared/csi
             local: /net
@@ -30,7 +30,7 @@
     - role: tcharl.ansible_orchestration
 
 - name: Wait for all nodes to be Ready after full converge
-  hosts: master.osgiliath.test
+  hosts: kube_master
   gather_facts: false
   tasks:
     # CNI (calico-node) deployment lags behind node join by several minutes, and the

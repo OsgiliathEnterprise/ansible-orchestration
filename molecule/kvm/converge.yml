@@ -8,7 +8,7 @@
   vars:
     secure_logs: False
     standalone_role: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     company_realm_password: '123ADMin'
     skip_hostname_assert: True # Nic name is randomized at startup
     skip_nameserver_assert: True
@@ -26,7 +26,7 @@
     calico_recovery_nodes_ready_retries: 60
     calico_recovery_verbose_logs: false
     nfs_mountpoints:
-      - host: idm.osgiliath.test
+      - host: "{{ groups['ipaservers'] | first }}"
         mountpoints:
           - local: /net
             remote: /var/nfs/volume

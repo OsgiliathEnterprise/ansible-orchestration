@@ -10,12 +10,12 @@
 
 - name: Prepare IDM
   hosts:
-    - idm.osgiliath.test
+    - ipaservers
   roles:
     - role: tcharl.freeipa_server
   vars:
     secure_logs: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
     company_realm_password: '123ADMin'
@@ -27,7 +27,7 @@
   vars:
     standalone_role: False
     secure_logs: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
     company_realm_password: '123ADMin'
@@ -40,20 +40,20 @@
   vars:
     standalone_role: False
     secure_logs: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
     company_realm_password: '123ADMin'
     company_ad_password: '123ADmPass'
 - name: Prepare NFS server on IDM
   hosts:
-    - idm.osgiliath.test
+    - ipaservers
   roles:
     - role: tcharl.nfs_server
   vars:
     standalone_role: False
     secure_logs: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
     company_realm_password: '123ADMin'
@@ -82,7 +82,7 @@
   vars:
     standalone_role: False
     secure_logs: False
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     preferred_nic: "enp0s5"
     idm_preferred_nic: "enp0s5"
     company_realm_password: '123ADMin'

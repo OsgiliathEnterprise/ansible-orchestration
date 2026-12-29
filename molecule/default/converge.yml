@@ -15,10 +15,10 @@
     master_preferred_nic: "eth1"
     kube_firewall_zone: 'internal'
     reset_kube: True
-    company_domain: osgiliath.test
+    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     company_realm_password: '123ADMin'
     nfs_mountpoints:
-      - host: idm.osgiliath.test
+      - host: "{{ groups['ipaservers'] | first }}"
         mountpoints:
           - local: /net
             remote: /var/nfs/volume
