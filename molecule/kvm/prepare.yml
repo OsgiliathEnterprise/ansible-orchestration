@@ -15,6 +15,7 @@
     - role:  tcharl.freeipa_server
   vars:
     secure_logs: False
+    firewalld_zone: public
     skip_hostname_assert: True # Nic name is randomized at startup
     skip_nameserver_assert: True
     preferred_nic: "ens6"
@@ -51,43 +52,44 @@
     idm_preferred_nic: "ens6"
     company_realm_password: '123ADMin'
     company_ad_password: '123ADmPass'
-- name: Prepare NFS server on Master
-  hosts:
-    - ipaservers
-  roles:
-    - role: tcharl.nfs_server
-  vars:
-    standalone_role: False
-    secure_logs: False
-    skip_hostname_assert: True # Nic name is randomized at startup
-    skip_nameserver_assert: True
-    preferred_nic: "ens6"
-    company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
-    idm_preferred_nic: "ens6"
-    company_realm_password: '123ADMin'
-    company_ad_password: '123ADmPass'
-    lvm_groups:
-      - vgname: non-persistent
-        disks:
-          - /dev/vdb
-        create: true
-        lvmetanames:
-          - lvname: nfs_exposed
-            size: 3G
-            create: true
-            filesystem: xfs
-            expose_nfs: True
-            mntp: /var/nfs/volume
-            sec: "*(rw,no_root_squash,no_subtree_check)"
-            csi_mount: true
-    manage_lvm: true
-    configure_nfs: True
+- name: Allow Ceph and NFS test traffic
+  ansible.builtin.import_playbook: ../_shared/ceph.yml
 
-- name: Prepare NFS client on Node
+- name: Deploy Ceph core cluster
+  hosts: ceph:mons:mgrs:osds:mdss
+  strategy: linear
+  any_errors_fatal: true
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/ceph-vars.yml"
+  vars:
+    ceph_core_orchestration: true
+    ceph_test_osd_disk: /dev/vdb
+  tasks:
+    - name: Deploy Ceph core phases
+      ansible.builtin.include_role:
+        name: tcharl.ceph
+
+- name: Deploy Ceph NFS gateways
+  hosts: nfss
+  become: true
+  any_errors_fatal: true
+  serial: 1
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/ceph-vars.yml"
+  tasks:
+    - name: Run NFS gateway phase
+      ansible.builtin.include_role:
+        name: tcharl.ceph
+        tasks_from: nfss.yml
+
+- name: Prepare Ceph NFS client on Nodes
   hosts: kube_node
   roles:
     - role: tcharl.nfs_client
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/nfs-mountpoints.yml"
   vars:
+    configure_nfs: True
     standalone_role: False
     secure_logs: False
     skip_hostname_assert: True # Nic name is randomized at startup

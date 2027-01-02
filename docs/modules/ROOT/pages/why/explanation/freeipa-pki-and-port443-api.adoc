@@ -24,4 +24,4 @@ Guest VMs running `kube_master` and `kube_node` must operate in **bridged** netw
 
 == Stateful Storage Integration
 
-Combined with xref:nfs-server::index.adoc[`tcharl.nfs_server`] and xref:nfs-client::index.adoc[`tcharl.nfs_client`], mounting shared NFS exports across nodes (or configuring `csi_mount: Yes` / `nfs_mountpoints`) lets `tcharl.ansible_orchestration` reconcile stateful `PersistentVolume` resources automatically without re-creating healthy volumes on subsequent converges.
+Combined with xref:ceph::index.adoc[`tcharl.ceph`] and its CephFS-backed NFS-Ganesha exports, plus xref:nfs-client::index.adoc[`tcharl.nfs_client`], mounting the secure `/artefactrepo` pseudo-path across nodes through `nfs_mountpoints` keeps host `autofs` Kerberos-protected, while the separate network-only `/artefactrepo-pv` export lets `tcharl.ansible_orchestration` reconcile stateful `PersistentVolume` resources automatically without re-creating healthy volumes on subsequent converges.

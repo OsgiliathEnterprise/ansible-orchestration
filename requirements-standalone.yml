@@ -1,5 +1,13 @@
 ---
 roles:
+  # ceph-ansible ships as a Git repository of roles; there is no Galaxy
+  # collection. Pin the stable-9.0 HEAD used by the Ceph role.
+  - src: git+https://github.com/ceph/ceph-ansible
+    name: ceph-ansible
+    version: 77af0127270f5094a65f4dc2fc4ef43c4e9367ee
+  - name: tcharl.ceph
+    src: git+https://github.com/OsgiliathEnterprise/ansible-ceph.git
+    version: e27007640ff63864268f0dbe62318015ee604568
   # Install a role from Ansible Galaxy.
   - name: tcharl.kubernetes
     src: git+https://github.com/OsgiliathEnterprise/ansible-role-kubernetes.git
@@ -58,9 +66,6 @@ roles:
   - name: tcharl.ansible_nameserver
     src: git+https://github.com/OsgiliathEnterprise/ansible-nameserver.git
     version: v2.0.10
-  - name: tcharl.nfs_server
-    src: git+https://github.com/OsgiliathEnterprise/nfs_server.git
-    version: v2.0.13
   - name: tcharl.nfs_client
     src: git+https://github.com/OsgiliathEnterprise/nfs_client.git
     version: v2.0.10

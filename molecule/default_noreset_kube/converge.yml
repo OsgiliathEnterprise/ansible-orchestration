@@ -5,6 +5,8 @@
 # ordering. Targeting group unions means adding a worker is a molecule.yml-only change.
 - name: Converge cluster
   hosts: kube_master,kube_node
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/nfs-mountpoints.yml"
   vars:
     secure_logs: False
     preferred_nic: "eth1"
@@ -15,17 +17,6 @@
     standalone_role: False
     company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
     company_realm_password: '123ADMin'
-    nfs_mountpoints:
-      - host: "{{ groups['ipaservers'] | first }}"
-        mountpoints:
-          - remote: /var/shared/csi
-            local: /net
-            csi_mount: Yes
-          - local: /net
-            remote: /var/shared/volume
-            kubernetes_volumes:
-              - subtree: /artefactrepo
-                mountsize: 1
   roles:
     - role: tcharl.ansible_orchestration
 

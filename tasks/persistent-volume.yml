@@ -125,12 +125,70 @@
         kubeconfig: "{{ kube_config_path }}"
         context: "{{ kube_context | default('kubernetes-admin@kubernetes') }}"
 
-- name: Persistent-volume | ensure subtree directory exists on NFS server
-  ansible.builtin.file:
-    path: "{{ nfs_mountpoint.base | default('/srv/nfs') }}/{{ nfs_mountpoint.remote | regex_replace('^/', '') }}{{ kube_volume_to_mount.subtree | default('') }}"
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-  delegate_to: "{{ nfs_mountpoint.nfs_server }}"
+- name: Persistent-volume | install network-only NFS mount support
+  ansible.builtin.package:
+    name: nfs-utils
+    state: present
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
   become: true
+  when: kube_volume_to_mount.subtree is defined
+
+- name: Persistent-volume | inspect network-only subtree mount directory
+  ansible.builtin.stat:
+    path: "{{ nfs_mountpoint.local }}"
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
+  become: true
+  register: network_only_mount_directory
+  when: kube_volume_to_mount.subtree is defined
+
+- name: Persistent-volume | create network-only subtree mount directory
+  # The export root may already be mounted with Root_Squash. Create it if
+  # absent, but never chmod a pre-existing squashed directory through NFS.
+  ansible.builtin.file:
+    path: "{{ nfs_mountpoint.local }}"
+    state: directory
+    mode: '0755'
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
+  become: true
+  when: >-
+    kube_volume_to_mount.subtree is defined
+    and not network_only_mount_directory.stat.exists
+
+- name: Persistent-volume | mount network-only export for subtree provisioning
+  ansible.posix.mount:
+    path: "{{ nfs_mountpoint.local }}"
+    src: "{{ nfs_mountpoint.nfs_server }}:{{ nfs_mountpoint.remote }}"
+    fstype: nfs4
+    opts: "rw,vers=4.2,sec=sys"
+    state: mounted
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
+  become: true
+  when: kube_volume_to_mount.subtree is defined
+
+- name: Persistent-volume | inspect requested subtree through network-only mount
+  ansible.builtin.stat:
+    path: "{{ nfs_mountpoint.local }}{{ kube_volume_to_mount.subtree }}"
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
+  become: true
+  register: requested_subtree
+  when: kube_volume_to_mount.subtree is defined
+
+- name: Persistent-volume | reject non-directory subtree path
+  ansible.builtin.assert:
+    that:
+      - not requested_subtree.stat.exists or requested_subtree.stat.isdir
+    fail_msg: "Requested PV subtree path exists but is not a directory."
+  when: kube_volume_to_mount.subtree is defined
+
+- name: Persistent-volume | create requested subtree through network-only mount
+  # Root_Squash maps root to an anonymous owner. Only newly created directories
+  # are chmodded; pre-existing ownership and modes are deliberately left alone.
+  ansible.builtin.file:
+    path: "{{ nfs_mountpoint.local }}{{ kube_volume_to_mount.subtree }}"
+    state: directory
+    mode: '0755'
+  delegate_to: "{{ groups[kube_masters_group] | first }}"
+  become: true
+  when: >-
+    kube_volume_to_mount.subtree is defined
+    and (requested_subtree is not defined or not requested_subtree.stat.exists)

@@ -1,0 +1,15 @@
+---
+nfs_mountpoints:
+  - host: "{{ groups['nfss'] | first }}"
+    mountpoints:
+      # Avoid Fedora's default /net -hosts map, which overrides IPA autofs maps.
+      - local: /mnt/shared
+        remote: /artefactrepo
+      # This entry only drives the network-only Kubernetes PV; csi_mount
+      # prevents tcharl.nfs_client from creating a second autofs map.
+      - local: /mnt/shared-pv
+        remote: /artefactrepo-pv
+        csi_mount: true
+        kubernetes_volumes:
+          - subtree: /pv-subtree
+            mountsize: 1

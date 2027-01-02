@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import re
+import uuid
+import yaml
 
 DOMAIN = os.environ.get("MOLECULE_DOMAIN", "orch.test")
 
@@ -34,6 +36,16 @@ def _worker_hosts():
     return sorted(
         ansible_runner.AnsibleRunner(os.environ["MOLECULE_INVENTORY_FILE"]).get_hosts("kube_node")
     )
+
+
+def _nfs_server():
+    """Return the first NFS server from the active Molecule inventory."""
+    if "MOLECULE_INVENTORY_FILE" not in os.environ:
+        return ""
+    hosts = testinfra.utils.ansible_runner.AnsibleRunner(
+        os.environ["MOLECULE_INVENTORY_FILE"]
+    ).get_hosts("nfss")
+    return hosts[0] if hosts else ""
 
 
 def _expected_public_hostname():
@@ -965,7 +977,7 @@ def test_pv_has_nfs_volume_source(host):
     """Wait for PV to exist and be accessible before checking volume source."""
     import time
     command = r'''
-    kubectl get pv -o json | python3 -c 'import sys, json; data=json.load(sys.stdin); pvs=[p for p in data["items"] if "artefactrepo" in p["metadata"]["name"]]; print(json.dumps(pvs))'
+    kubectl get pv -o json | python3 -c 'import sys, json; data=json.load(sys.stdin); pvs=[p for p in data["items"] if "artefactrepo-pv" in p["metadata"]["name"]]; print(json.dumps(pvs))'
     '''
     with host.sudo():
         import json
@@ -981,11 +993,63 @@ def test_pv_has_nfs_volume_source(host):
             except (json.JSONDecodeError, KeyError):
                 pass
             time.sleep(5)
-        assert len(pvs) > 0, "No PV found with artefactrepo"
+        assert len(pvs) > 0, "No PV found with artefactrepo-pv"
         pv = pvs[0]
         assert 'nfs' in pv['spec'], "PV should have nfs volume source"
         assert 'server' in pv['spec']['nfs'], "PV should have nfs.server"
         assert 'path' in pv['spec']['nfs'], "PV should have nfs.path"
+        assert pv['spec']['nfs']['path'] == '/artefactrepo-pv/pv-subtree', (
+            "PV must use the network-only CephFS pseudo-path and requested subtree"
+        )
+
+
+def test_pv_nfs_directory_modes_respect_root_squash(host):
+    """Do not chmod squashed export roots or reconcile existing subtrees."""
+    role_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    task_file = os.path.join(role_root, "tasks", "persistent-volume.yml")
+    with open(task_file, encoding="utf-8") as fh:
+        tasks = yaml.safe_load(fh)
+    tasks_by_name = {task["name"]: task for task in tasks}
+
+    mount_stat = tasks_by_name[
+        "Persistent-volume | inspect network-only subtree mount directory"
+    ]["ansible.builtin.stat"]
+    assert mount_stat["path"] == "{{ nfs_mountpoint.local }}"
+
+    mount_dir = tasks_by_name[
+        "Persistent-volume | create network-only subtree mount directory"
+    ]
+    assert mount_dir["ansible.builtin.file"]["mode"] == "0755"
+    assert "not network_only_mount_directory.stat.exists" in mount_dir["when"]
+
+    subtree = tasks_by_name[
+        "Persistent-volume | create requested subtree through network-only mount"
+    ]
+    assert subtree["ansible.builtin.file"]["mode"] == "0755"
+    assert "not requested_subtree.stat.exists" in subtree["when"]
+
+
+def test_pv_subtree_uses_network_only_mount(host):
+    """The subtree provisioning mount must not acquire Kerberos credentials."""
+    with host.sudo():
+        cmd = host.run(
+            "test -d /mnt/shared-pv/pv-subtree && "
+            "findmnt -n -o SOURCE,OPTIONS --target /mnt/shared-pv/pv-subtree"
+        )
+    assert cmd.exit_status == 0, cmd.stderr
+    expected_server = _nfs_server()
+    assert expected_server, "No NFS server found in Molecule inventory"
+    assert f"{expected_server}:/artefactrepo-pv" in cmd.stdout
+    mount_fields = cmd.stdout.strip().split()
+    assert len(mount_fields) >= 2, cmd.stdout
+    mount_options = mount_fields[-1].split(",")
+    security_options = [
+        option for option in mount_options if option.startswith("sec=")
+    ]
+    assert "sec=sys" in mount_options, cmd.stdout
+    assert all(option == "sec=sys" for option in security_options), (
+        f"Provisioning mount must be AUTH_SYS-only: {cmd.stdout}"
+    )
 
 
 def test_volume_is_create(host):
@@ -993,7 +1057,7 @@ def test_volume_is_create(host):
     import time
     command = r"""
     kubectl get pv | \
-    egrep -c 'nfs.*artefactrepo.*RWX.*Available.*nfs-storage'"""
+    egrep -c 'nfs.*artefactrepo-pv.*RWX.*Available.*nfs-storage'"""
     with host.sudo():
         for _ in range(130):
             cmd = host.run(command)
@@ -1001,6 +1065,151 @@ def test_volume_is_create(host):
                 break
             time.sleep(5)
         assert int(cmd.stdout) > 0
+
+
+def test_native_pv_mount_is_network_only(host):
+    """Consume the PV through a temporary pod and verify AUTH_SYS behavior."""
+    import time
+
+    suffix = uuid.uuid4().hex
+    pvc_name = f"nfs-pv-smoke-{suffix}"
+    pod_name = f"nfs-pv-smoke-{suffix}"
+    pv_name = "nfs-artefactrepo-pv-pv-subtree"
+    kubeconfig = "/etc/kubernetes/admin.conf"
+    with host.sudo():
+        image_cmd = host.run(
+            f"kubectl --kubeconfig={kubeconfig} "
+            "get pods -n calico-system -l k8s-app=calico-node "
+            "-o jsonpath='{.items[0].spec.containers[0].image}'"
+        )
+    assert image_cmd.rc == 0, image_cmd.stderr
+    image = image_cmd.stdout.strip()
+    assert image, "No calico-node image available for the PV smoke test"
+    manifest = f"""apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {pvc_name}
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: nfs-storage
+  volumeName: {pv_name}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {pod_name}
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: writer
+      image: {image}
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "while true; do sleep 3600; done"]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: {pvc_name}
+"""
+    with host.sudo():
+        try:
+            applied = host.run(
+                f"kubectl --kubeconfig={kubeconfig} apply -f - <<'EOF'\n"
+                f"{manifest}EOF\n"
+            )
+            assert applied.rc == 0, applied.stderr
+            pod = None
+            statuses = []
+            for _ in range(60):
+                current = host.run(
+                    f"kubectl --kubeconfig={kubeconfig} "
+                    f"get pod {pod_name} -n default -o json"
+                )
+                if current.rc == 0:
+                    pod = json.loads(current.stdout)
+                    statuses = pod.get("status", {}).get("containerStatuses", [])
+                    phase_ready = (
+                        pod.get("status", {}).get("phase") == "Running"
+                    )
+                    containers_ready = statuses and all(
+                        status.get("ready") for status in statuses
+                    )
+                    if phase_ready and containers_ready:
+                        break
+                time.sleep(5)
+            assert pod is not None, "PV smoke pod was not created"
+            assert pod.get("status", {}).get("phase") == "Running", (
+                f"PV smoke pod did not start: {pod.get('status', {})}"
+            )
+            assert statuses and all(status.get("ready") for status in statuses), (
+                f"PV smoke pod containers are not ready: {statuses}"
+            )
+            mount = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                f"exec {pod_name} -n default -- cat /proc/mounts"
+            )
+            assert mount.rc == 0, mount.stderr
+            mount_lines = [
+                line
+                for line in mount.stdout.splitlines()
+                if ":/artefactrepo-pv/pv-subtree" in line
+            ]
+            assert len(mount_lines) == 1, mount.stdout
+            mount_fields = mount_lines[0].split()
+            assert len(mount_fields) >= 4, mount_lines[0]
+            mount_options = mount_fields[3].split(",")
+            security_options = [
+                option
+                for option in mount_options
+                if option.startswith("sec=")
+            ]
+            # An omitted sec option is NFS's default AUTH_SYS. Any explicit
+            # security option must be sys; Kerberos variants are forbidden.
+            assert all(option == "sec=sys" for option in security_options), (
+                f"PV mount must use AUTH_SYS: {mount_lines[0]}"
+            )
+            payload = "native-pv-network-only"
+            payload_file = f"/data/nfs-smoke-{suffix}"
+            written = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                f"exec {pod_name} -n default -- sh -c "
+                f"'trap \"rm -f {payload_file}\" EXIT; "
+                f"printf %s {payload} > {payload_file} && "
+                f"cat {payload_file}'"
+            )
+            assert written.rc == 0, written.stderr
+            assert payload in written.stdout
+        finally:
+            pod_delete = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                f"delete pod {pod_name} -n default "
+                "--ignore-not-found=true --wait=true"
+            )
+            pvc_delete = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                f"delete pvc {pvc_name} -n default "
+                "--ignore-not-found=true --wait=true"
+            )
+            pv_delete = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                f"delete pv {pv_name} --ignore-not-found=true --wait=true"
+            )
+            restored = host.run(
+                f"kubectl --kubeconfig={kubeconfig} "
+                "apply -f /run/kube-nfs-pv/pv.yml"
+            )
+            assert pod_delete.rc == 0, pod_delete.stderr
+            assert pvc_delete.rc == 0, pvc_delete.stderr
+            assert pv_delete.rc == 0, pv_delete.stderr
+            assert restored.rc == 0, restored.stderr
 
 
 def test_coredns_restart_is_load_tolerant():

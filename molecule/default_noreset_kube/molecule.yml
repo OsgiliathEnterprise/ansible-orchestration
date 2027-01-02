@@ -36,12 +36,20 @@ platforms:
         virtualbox__intnet: true
     groups:
       - ipaservers
+      - ceph
+      - mgrs
   - name: master.${MOLECULE_DOMAIN:-orch.test}
     box: ${TESTBOX:-fedora-cloud-44-virtualbox}
     box_url: ${TESTBOX_URL:-https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-44-1.7.x86_64.vagrant.virtualbox.box}
     provider_options:
       cpus: 2
       memory: 2048
+    provider_override_args:
+      - "persistent_storage.enabled = true"
+      - "persistent_storage.location = 'master.vdi'"
+      - "persistent_storage.size = 10240"
+      - "persistent_storage.mount = false"
+      - "persistent_storage.diskdevice = '/dev/sdb'"
     interfaces:
       - auto_config: true
         network_name: private_network
@@ -50,6 +58,11 @@ platforms:
     groups:
       - kube_master
       - ipaclients
+      - ceph
+      - mons
+      - osds
+      - mdss
+      - nfss
   - name: node1.${MOLECULE_DOMAIN:-orch.test}
     box: ${TESTBOX:-fedora-cloud-44-virtualbox}
     box_url: ${TESTBOX_URL:-https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-44-1.7.x86_64.vagrant.virtualbox.box}
@@ -86,6 +99,11 @@ provisioner:
     links:
       group_vars: ../_shared/group_vars
   env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/../community:${MOLECULE_PROJECT_DIRECTORY}/../oss:${MOLECULE_PROJECT_DIRECTORY}/..:${HOME}/.ansible/roles:${MOLECULE_PROJECT_DIRECTORY}/../community/ceph-ansible/ceph-ansible/roles:${HOME}/.ansible/roles/ceph-ansible/ceph-ansible/roles"
+    ANSIBLE_LIBRARY: "${MOLECULE_PROJECT_DIRECTORY}/../community/ceph-ansible/ceph-ansible/library:${HOME}/.ansible/roles/ceph-ansible/ceph-ansible/library"
+    ANSIBLE_MODULE_UTILS: "${MOLECULE_PROJECT_DIRECTORY}/../community/ceph-ansible/ceph-ansible/module_utils:${HOME}/.ansible/roles/ceph-ansible/ceph-ansible/module_utils"
+    ANSIBLE_FILTER_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/../community/ceph-ansible/ceph-ansible/plugins/filter:${HOME}/.ansible/roles/ceph-ansible/ceph-ansible/plugins/filter"
+    ANSIBLE_ACTION_PLUGINS: "${MOLECULE_PROJECT_DIRECTORY}/../community/ceph-ansible/ceph-ansible/plugins/actions:${HOME}/.ansible/roles/ceph-ansible/ceph-ansible/plugins/actions"
     ANSIBLE_COLLECTIONS_PATH: "${MOLECULE_PROJECT_DIRECTORY}/../community-collections:${HOME}/.ansible/collections:/usr/share/ansible/collections"
   options:
     vvv: True
