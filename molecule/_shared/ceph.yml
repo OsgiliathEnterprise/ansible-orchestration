@@ -1,0 +1,20 @@
+---
+- name: Allow Ceph and NFS test traffic
+  hosts: ceph:mgrs:nfss
+  become: true
+  any_errors_fatal: true
+  vars:
+    firewalld_zones:
+      - name: trusted
+        enabled_ports:
+          - port: 2049
+            protocol: tcp
+          - port: 3300
+            protocol: tcp
+          - port: 6789
+            protocol: tcp
+        enabled_port_ranges:
+          - port_range: 6800-7300
+            protocol: tcp
+  roles:
+    - role: tcharl.ansible_routing

@@ -1,5 +1,10 @@
 ---
 roles:
+  # Local tcharl.ceph resolves from the monorepo; install only the pinned
+  # upstream ceph-ansible repository externally.
+  - src: git+https://github.com/ceph/ceph-ansible
+    name: ceph-ansible
+    version: 77af0127270f5094a65f4dc2fc4ef43c4e9367ee
   # Install a role from Ansible Galaxy.
   - name: geerlingguy.swap
     src: git+https://github.com/geerlingguy/ansible-role-swap.git

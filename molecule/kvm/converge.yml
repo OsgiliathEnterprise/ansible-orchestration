@@ -5,6 +5,8 @@
 # ordering. Targeting group unions means adding a worker is a molecule.yml-only change.
 - name: Converge cluster
   hosts: kube_master,kube_node
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/nfs-mountpoints.yml"
   vars:
     secure_logs: False
     standalone_role: False
@@ -25,14 +27,6 @@
     # remaining convergence on the shared 2vCPU runner; match the rollout budget above (60 x 10s).
     calico_recovery_nodes_ready_retries: 60
     calico_recovery_verbose_logs: false
-    nfs_mountpoints:
-      - host: "{{ groups['ipaservers'] | first }}"
-        mountpoints:
-          - local: /net
-            remote: /var/nfs/volume
-            kubernetes_volumes:
-              - subtree: /artefactrepo
-                mountsize: 1
   pre_tasks:
     - name: Record reset preservation state and inject drift
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../_shared/reset-preservation-pre.yml"

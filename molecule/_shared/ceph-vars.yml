@@ -1,0 +1,37 @@
+---
+standalone_role: false
+manage_lvm: true
+# Ganesha 9.16 cannot set PR_SET_IO_FLUSHER in the unprivileged Molecule container.
+ceph_nfs_allow_set_io_flusher_fail: true
+hostname: "{{ inventory_hostname }}"
+idm_group: ipaservers
+company_domain: "{{ lookup('env', 'MOLECULE_DOMAIN') | default('orch.test', true) }}"
+company_realm_password: '123ADMin'
+company_ad_password: '123ADmPass'
+osd_pool_default_size: 1
+osd_pool_default_min_size: 1
+lvm_groups:
+  - vgname: ceph_osds
+    disks:
+      - "{{ ceph_test_osd_disk }}"
+    create: true
+    lvmetanames:
+      - lvname: osd_data
+        size: 8G
+        create: true
+        ceph_osd: true
+        ceph_class: hdd
+ceph_exports:
+  # Host autofs mounts use the default krb5p security.
+  - type: nfs
+    export_name: artefactrepo
+    backend: cephfs
+    pseudo_path: /artefactrepo
+    mode: "0777"
+  # Native Kubernetes NFS PVs cannot provide Kerberos credentials.
+  - type: nfs
+    export_name: artefactrepo-pv
+    backend: cephfs
+    pseudo_path: /artefactrepo-pv
+    mode: "0777"
+    security: none

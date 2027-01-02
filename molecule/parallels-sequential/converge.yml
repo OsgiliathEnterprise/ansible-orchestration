@@ -15,6 +15,8 @@
 
 - name: Converge cluster serially
   hosts: kube_master,kube_node
+  vars_files:
+    - "{{ playbook_dir }}/../_shared/nfs-mountpoints.yml"
   vars:
     secure_logs: False
     standalone_role: False
@@ -26,14 +28,6 @@
     reset_kube: True
     calico_recovery_max_unavailable: "1"
     calico_recovery_verbose_logs: true
-    nfs_mountpoints:
-      - host: "{{ groups['ipaservers'] | first }}"
-        mountpoints:
-          - local: /net
-            remote: /var/nfs/volume
-            kubernetes_volumes:
-              - subtree: /artefactrepo
-                mountsize: 1
   pre_tasks:
     - name: Record reset preservation state and inject drift
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../_shared/reset-preservation-pre.yml"
